@@ -4,8 +4,13 @@ import {isWorkspaceAction} from './timeline-index.js';
 import {
 	loadEffectiveEventTimes,
 	loadMergedEvents,
-	loadMergedEventsBefore,
+	loadOrderedEntries,
 } from '../lib/board/board-log.js';
+import {
+	forgetCheckpoints,
+	materializeCut,
+} from '../lib/board/board-checkpoints.js';
+import {isSettledSignature, logSignature} from '../lib/event/log-signature.js';
 import {
 	logSkippedEvents,
 	materializeAll,
@@ -243,6 +248,32 @@ const restoreLiveState = (stateBranchRoot: string): Result<true> => {
 	return succeeded('Restored live state', true);
 };
 
+// The live board from the deepest checkpoint; a full replay where that fails.
+// Takes NO lock, as `restoreLiveState`.
+const restoreLiveFromCheckpoint = (stateBranchRoot: string): Result<true> => {
+	const signature = logSignature(stateBranchRoot);
+	const cut = materializeCut(
+		signature,
+		() => loadOrderedEntries(stateBranchRoot),
+		null,
+	);
+	if (!isSettledSignature(signature)) forgetCheckpoints();
+	if (isFail(cut)) return restoreLiveState(stateBranchRoot);
+
+	currentAsOfTime = null;
+	logSkippedEvents(cut.value.skipped);
+
+	patchState({
+		readOnly: false,
+		readOnlyReason: undefined,
+		timeMode: 'live',
+		unappliedEvents: [],
+		replay: null,
+	});
+
+	return succeeded('Restored live state', true);
+};
+
 // For failures after `resetState()` emptied the singleton while its flags still
 // claim live: degrade to a real live state rather than a phantom checkout.
 const recoverToLiveAfterFailure = (
@@ -264,43 +295,51 @@ const recoverToLiveAfterFailure = (
 };
 
 // Rewinds the shared state singleton to `targetTime`, read-only.
+// Requests numbered as they arrive: a drag sends one every few frames, and a
+// checkout queued behind a newer one would only be undone by it.
+let latestRequest = 0;
+
+// A superseded checkout moved nothing, so it names no time.
+export type Checkout =
+	| {asOfTime: number; superseded?: undefined}
+	| {superseded: true};
+
 export const checkoutStateAt = (
 	input: ToolInput & {targetTime: number},
-): Promise<Result<{asOfTime: number}>> =>
-	runExclusive(async () => {
+): Promise<Result<Checkout>> => {
+	const request = ++latestRequest;
+
+	return runExclusive(async () => {
+		if (request !== latestRequest) {
+			return succeeded('Superseded by a later request', {superseded: true});
+		}
+
 		const stateBranchRootResult = resolveStateBranchRoot(input.repoRoot);
 		if (isFail(stateBranchRootResult)) {
 			return failed(stateBranchRootResult.message);
 		}
 
-		const eventsBeforeResult = loadMergedEventsBefore(
-			stateBranchRootResult.value,
+		const root = stateBranchRootResult.value;
+		// Before the read, as every cache keyed on it; kept only once settled.
+		const signature = logSignature(root);
+		const cut = materializeCut(
+			signature,
+			() => loadOrderedEntries(root),
 			input.targetTime,
 		);
-		if (isFail(eventsBeforeResult)) return failed(eventsBeforeResult.message);
+		if (!isSettledSignature(signature)) forgetCheckpoints();
 
-		const {appliedEvents, unappliedEvents} = eventsBeforeResult.value;
-
-		const resetResult = resetState();
-		if (isFail(resetResult)) return resetResult;
-
-		const materializeResults = materializeAll(appliedEvents);
-		const {fatal, skipped} = partitionMaterializeResults(materializeResults);
-
-		// The reset above already emptied the singleton, so bailing out plainly
-		// would leave the board gone while still reporting live.
-		if (fatal.length > 0) {
-			return recoverToLiveAfterFailure(
-				stateBranchRootResult.value,
-				fatal.map(x => x.message).join(', '),
-			);
-		}
-		logSkippedEvents(skipped);
+		// The cut may have reset the singleton, so bailing out plainly would
+		// leave the board gone while still reporting live.
+		if (isFail(cut)) return recoverToLiveAfterFailure(root, cut.message);
+		logSkippedEvents(cut.value.skipped);
 
 		patchState({
 			readOnly: true,
 			timeMode: 'peek',
-			unappliedEvents,
+			// Read only by the TUI's peek and replay, which check out through
+			// their own path; decoding them here cost every scrub.
+			unappliedEvents: [],
 			replay: null,
 		});
 
@@ -310,12 +349,13 @@ export const checkoutStateAt = (
 			asOfTime: input.targetTime,
 		});
 	});
+};
 
 // Rewinds to just after one event (exclusive cut, hence +1), judged by its
 // effective time so a far-future id lands where its scrubber dot sits.
 export const checkoutStateAtEvent = async (
 	input: ToolInput & {eventId: string},
-): Promise<Result<{asOfTime: number}>> => {
+): Promise<Result<Checkout>> => {
 	const stateBranchRootResult = resolveStateBranchRoot(input.repoRoot);
 	if (isFail(stateBranchRootResult)) {
 		return failed(stateBranchRootResult.message);
@@ -332,15 +372,20 @@ export const checkoutStateAtEvent = async (
 	return checkoutStateAt({repoRoot: input.repoRoot, targetTime: time + 1});
 };
 
-export const returnToLive = (input: ToolInput = {}): Promise<Result<true>> =>
-	runExclusive(async () => {
+export const returnToLive = (input: ToolInput = {}): Promise<Result<true>> => {
+	latestRequest++;
+
+	return runExclusive(async () => {
 		const stateBranchRootResult = resolveStateBranchRoot(input.repoRoot);
 		if (isFail(stateBranchRootResult)) {
 			return failed(stateBranchRootResult.message);
 		}
 
-		const restoreResult = restoreLiveState(stateBranchRootResult.value);
+		const restoreResult = restoreLiveFromCheckpoint(
+			stateBranchRootResult.value,
+		);
 		if (isFail(restoreResult)) return failed(restoreResult.message);
 
 		return succeeded('Returned to live state', true);
 	});
+};

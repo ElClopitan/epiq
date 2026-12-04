@@ -1,11 +1,15 @@
 import {isTicketNode} from '../model/context.model.js';
+import {NavNode} from '../model/navigation-node.model.js';
+import {AnyContext} from '../model/context.model.js';
 import {isFail, ReturnFail} from '../model/result-types.js';
 import {nodeRepo} from '../repository/node-repo.js';
 import {
 	getState,
 	isStateInitialized,
+	setStateEntry,
 	updateState,
 	withDeferredDerive,
+	stateGeneration,
 } from '../state/state.js';
 import {
 	areVirtualNodesEnabled,
@@ -13,6 +17,7 @@ import {
 } from '../virtual-nodes/virtual-nodes.js';
 import {ReplayHooks} from '../event/event-catalog.js';
 import {AppEvent, AppEventMap} from './board-events.model.js';
+import {foldHistory} from './node-history.js';
 
 // What the board keeps beside its state as events apply: each node's own log,
 // the app-wide log, and the virtual fields a ticket derives from both.
@@ -45,14 +50,75 @@ const refreshAffectedVirtualNodes = (nodeIds: string[]): ReturnFail | null => {
 	return null;
 };
 
-const appendEventToNodeLog = (nodeId: string, event: AppEvent): void => {
+// Only a ticket's history is ever shown, so only a ticket keeps where it sits.
+const positionsFor = (
+	node: NavNode<AnyContext>,
+	positions: number[],
+): number[] | null => (isTicketNode(node) ? positions : null);
+
+const appendEventToNodeLog = (
+	nodeId: string,
+	event: AppEvent,
+	position: number,
+): void => {
 	const node = nodeRepo.getNode(nodeId);
 	if (!node) return;
 
 	nodeRepo.updateNode({
 		...node,
-		log: [...(node.log ?? []), event],
+		history: foldHistory(
+			node.history,
+			nodeId,
+			[event],
+			positionsFor(node, [position]),
+		),
 	});
+};
+
+// Who wrote what, kept as the log is appended to: everyone who has written an
+// event, and per ticket, who wrote one naming it as its target or a comment's
+// ticket. Only tickets are ever asked about.
+const noteActor = (event: AppEvent, batch: ReplayBatch | null): void => {
+	const {userId} = event;
+	if (!userId) return;
+
+	const state = getState();
+	if (!state.authors?.[userId]) {
+		setStateEntry('authors', userId, {id: userId});
+	}
+
+	const payload = event.payload as {id?: unknown; issue?: unknown};
+	for (const target of [payload.id, payload.issue]) {
+		if (typeof target !== 'string') continue;
+		const node = getState().nodes[target];
+		if (!node || !isTicketNode(node)) continue;
+
+		// A batch collects each ticket's actors and writes them once, at its flush.
+		if (batch && batch.actorsGeneration !== stateGeneration()) {
+			batch.actors.clear();
+			batch.actorsGeneration = stateGeneration();
+		}
+		const pending = batch?.actors.get(target);
+		const held = pending ?? getState().actorsById?.[target]?.ids ?? [];
+		if (held.includes(userId)) continue;
+
+		if (pending) pending.push(userId);
+		else if (batch) batch.actors.set(target, [...held, userId]);
+		else {
+			setStateEntry('actorsById', target, {
+				ids: actorList([...held, userId]),
+			});
+		}
+	}
+};
+
+// Most tickets share their few actors: one frozen list per set of them.
+const actorLists = new Map<string, string[]>();
+const actorList = (ids: string[]): string[] => {
+	const key = ids.join('\u0000');
+	let list = actorLists.get(key);
+	if (!list) actorLists.set(key, (list = Object.freeze(ids) as string[]));
+	return list;
 };
 
 const getNodeIdWithParent = (nodeId: string): string[] => {
@@ -134,18 +200,42 @@ const appendEventToAppLog = (event: AppEvent): void => {
 // virtual fields were rebuilt once for every event that touched it.
 type ReplayBatch = {
 	appLog: AppEvent[];
-	nodeLog: Map<string, AppEvent[]>;
+	// Each node's events, and each one's place in `appLog`.
+	nodeLog: Map<string, {events: AppEvent[]; offsets: number[]}>;
+	// Each ticket's actors as the batch leaves them, written at the flush; only
+	// since the state was last replaced, as a genesis mid-batch does.
+	actors: Map<string, string[]>;
+	actorsGeneration: number;
 	virtualNodeIds: Set<string>;
 };
 
 let replayBatch: ReplayBatch | null = null;
 
 const flushReplayBatch = (batch: ReplayBatch): ReturnFail | null => {
-	for (const [nodeId, events] of batch.nodeLog) {
+	// Where the batch's own log starts in the app-wide one, appended below.
+	const base = getState().eventLog.length;
+
+	for (const [nodeId, {events, offsets}] of batch.nodeLog) {
 		const node = nodeRepo.getNode(nodeId);
 		if (!node) continue;
 
-		nodeRepo.updateNode({...node, log: [...(node.log ?? []), ...events]});
+		nodeRepo.updateNode({
+			...node,
+			history: foldHistory(
+				node.history,
+				nodeId,
+				events,
+				positionsFor(
+					node,
+					offsets.map(offset => base + offset),
+				),
+			),
+		});
+	}
+
+	if (batch.actorsGeneration !== stateGeneration()) batch.actors.clear();
+	for (const [ticketId, ids] of batch.actors) {
+		setStateEntry('actorsById', ticketId, {ids: actorList(ids)});
 	}
 
 	if (batch.appLog.length > 0) {
@@ -166,20 +256,38 @@ export const boardReplayHooks: ReplayHooks<AppEventMap> = {
 	batch: fn => withDeferredDerive(fn),
 
 	afterApply(event, {batched, bypassLogging}) {
-		const affectedNodeIds = [...new Set(getAffectedNodeIds(event))];
-
 		if (batched) {
 			replayBatch ??= {
 				appLog: [],
 				nodeLog: new Map(),
+				actors: new Map(),
+				actorsGeneration: stateGeneration(),
 				virtualNodeIds: new Set(),
 			};
+		}
 
+		// Who wrote what is kept as the log takes each event.
+		if (!bypassLogging) noteActor(event, batched ? replayBatch : null);
+
+		const affectedNodeIds = [...new Set(getAffectedNodeIds(event))];
+
+		if (batched && replayBatch) {
 			for (const nodeId of affectedNodeIds) {
-				if (!bypassLogging) {
-					const events = replayBatch.nodeLog.get(nodeId);
-					if (events) events.push(event);
-					else replayBatch.nodeLog.set(nodeId, [event]);
+				// Only a node there now, as applied one at a time: one created later in
+				// the batch must not gain what came before it.
+				if (!bypassLogging && nodeRepo.getNode(nodeId)) {
+					// Its place in the batch's log, which it is pushed onto below.
+					const offset = replayBatch.appLog.length;
+					const held = replayBatch.nodeLog.get(nodeId);
+					if (held) {
+						held.events.push(event);
+						held.offsets.push(offset);
+					} else {
+						replayBatch.nodeLog.set(nodeId, {
+							events: [event],
+							offsets: [offset],
+						});
+					}
 				}
 
 				if (areVirtualNodesEnabled()) {
@@ -198,7 +306,11 @@ export const boardReplayHooks: ReplayHooks<AppEventMap> = {
 		}
 
 		if (!bypassLogging) {
-			affectedNodeIds.forEach(nodeId => appendEventToNodeLog(nodeId, event));
+			// The place it takes in the app-wide log, appended just after.
+			const position = getState().eventLog.length;
+			affectedNodeIds.forEach(nodeId =>
+				appendEventToNodeLog(nodeId, event, position),
+			);
 			appendEventToAppLog(event);
 		}
 

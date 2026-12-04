@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import {decodeTime, monotonicFactory} from 'ulid';
+import {decodeTime, monotonicFactory} from './ulid.js';
 import {logger} from '../../logger.js';
 import {failed, isFail, Result, succeeded} from '../model/result-types.js';
 import {ensureEventsDir, getEventsDirPath} from '../storage/paths.js';
@@ -187,6 +187,7 @@ export const createPersister = <M extends EventMap>(loader: Loader<M>) => {
 			const fileName = path.basename(filePath);
 
 			loader.advanceEdgeRef(rootDir, fileName, newId, Buffer.byteLength(line));
+			loader.advanceSortedLog(rootDir, filePath, line, Buffer.byteLength(line));
 
 			// Already materialized, so this append leaves the process up to date.
 			noteOwnAppend(rootDir, fileName, Buffer.byteLength(line));

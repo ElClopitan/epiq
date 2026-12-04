@@ -1,11 +1,20 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import {afterEach, beforeEach, describe, expect, it} from 'vitest';
-import {ulid} from 'ulid';
+import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
+import {ulid} from '../lib/event/ulid.js';
 
-import {clearEdgeCache, loadMergedEvents} from '../lib/board/board-log.js';
+import {
+	clearEdgeCache,
+	loadMergedEvents,
+	loadMergedEventsWithUnreadable,
+} from '../lib/board/board-log.js';
 import {isFail} from '../lib/model/result-types.js';
+import {
+	clearParseCache,
+	parsePersistedEventsFile,
+} from '../lib/event/event-load.js';
+import {seededRandom} from './helpers/seeded-random.js';
 
 // A log file's parse is cached while the file is unchanged; it must never answer
 // for a file that grew, was rewritten or replaced. A real directory, since that's what it watches.
@@ -218,6 +227,49 @@ describe('the remembered parse of a log file', () => {
 		expect(titlesOf()).toEqual(['mine']);
 	});
 
+	// FAT keeps even seconds: a write and a same-length rewrite a second later
+	// share a whole-second stamp that is already past a fine tick.
+	it('sees a same-length rewrite on a filesystem with whole-second stamps', () => {
+		const {tail, text} = genesis();
+		const file = logPath('u-1');
+		const second = new Date(Math.floor((Date.now() - 500) / 1000) * 1000);
+
+		fs.writeFileSync(
+			file,
+			text + issue(ulid(1_700_000_001_000), tail, 'first'),
+		);
+		fs.utimesSync(file, second, second);
+		expect(titlesOf()).toEqual(['first']);
+
+		fs.writeFileSync(
+			file,
+			text + issue(ulid(1_700_000_001_000), tail, 'other'),
+		);
+		fs.utimesSync(file, second, second);
+		expect(titlesOf()).toEqual(['other']);
+	});
+
+	// Boot locks history on what is unreadable, so an answer from memory must
+	// still name it.
+	it('reports an unreadable line again when the log is unchanged', () => {
+		const {text} = genesis();
+		const file = logPath('u-1');
+		fs.writeFileSync(
+			file,
+			text + '{"v":1,"id":["01H000000000000000000000ZZ"\n',
+		);
+		settle(file);
+
+		const unreadableOf = () => {
+			const result = loadMergedEventsWithUnreadable(root);
+			if (isFail(result)) throw new Error(result.message);
+			return result.value.unreadable.map(entry => entry.reason);
+		};
+
+		expect(unreadableOf()).toEqual(['corrupt-line']);
+		expect(unreadableOf()).toEqual(['corrupt-line']);
+	});
+
 	// The caller concatenates and sorts what it is handed; doing that to the
 	// cache's own array would reorder what the next reader sees.
 	it('is not reordered by a caller sorting what it was handed', () => {
@@ -236,5 +288,133 @@ describe('the remembered parse of a log file', () => {
 		handed.value.reverse();
 
 		expect(titlesOf()).toEqual(before);
+	});
+});
+
+describe('the parse cache on a log past its size', () => {
+	afterEach(() => {
+		vi.restoreAllMocks();
+	});
+
+	// The cache holds 300k lines.
+	const seedLog = (files: number, linesPerFile: number): string => {
+		const bigRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'epiq-big-'));
+		const eventsDir = path.join(bigRoot, '.epiq', 'events');
+		fs.mkdirSync(eventsDir, {recursive: true});
+
+		const lineId = (n: number) => `01H${String(n).padStart(23, '0')}`;
+		for (let file = 0; file < files; file++) {
+			const lines = Array.from({length: linesPerFile}, (_, index) => {
+				const n = file * linesPerFile + index;
+				return `{"v":1,"id":["${lineId(n + 1)}","${lineId(n)}"],"x":{}}`;
+			});
+			const filePath = path.join(
+				eventsDir,
+				`01ARZ3NDEKTSV4RRFFQ69G5FA${file}.a.jsonl`,
+			);
+			fs.writeFileSync(filePath, lines.join('\n') + '\n');
+			// Settled: a file written within a clock tick is never cached.
+			fs.utimesSync(filePath, new Date(0), new Date(0));
+		}
+
+		return bigRoot;
+	};
+
+	const logReadsOfSecondLoad = (bigRoot: string): number => {
+		clearEdgeCache();
+		loadMergedEvents(bigRoot);
+		// A new actor's log, so the second load is not answered whole.
+		fs.writeFileSync(
+			path.join(
+				bigRoot,
+				'.epiq',
+				'events',
+				'01ARZ3NDEKTSV4RRFFQ69G5FAZ.b.jsonl',
+			),
+			'{"v":1,"id":["01H99999999999999999999999",null],"x":{}}\n',
+		);
+		const read = vi.spyOn(fs, 'readFileSync');
+		loadMergedEvents(bigRoot);
+
+		return read.mock.calls.filter(([file]) => String(file).endsWith('.jsonl'))
+			.length;
+	};
+
+	it('keeps every file however many lines, rereading only the new one', () => {
+		expect(logReadsOfSecondLoad(seedLog(4, 80_000))).toBe(1);
+	});
+
+	it('keeps one file bigger than the cache', () => {
+		expect(logReadsOfSecondLoad(seedLog(1, 310_000))).toBe(1);
+	});
+});
+
+// A grown file is parsed from where the last parse stopped; anything else is
+// parsed whole. Either way, exactly what a fresh parse gives.
+describe('the parse of a file that grew', () => {
+	let dir = '';
+	beforeEach(() => {
+		clearParseCache();
+		dir = fs.mkdtempSync(path.join(os.tmpdir(), 'epiq-tail-'));
+	});
+	afterEach(() => {
+		fs.rmSync(dir, {recursive: true, force: true});
+	});
+
+	const event = (n: number) =>
+		JSON.stringify({
+			v: 1,
+			id: [`01H${String(n).padStart(23, '0')}`, null],
+			'edit.title': {id: 'x', name: `n${n}`},
+		});
+
+	const parseOf = (file: string) => {
+		const unreadable: unknown[] = [];
+		const result = parsePersistedEventsFile(file, unreadable as never);
+		if (isFail(result)) throw new Error(result.message);
+		return {entries: result.value, unreadable};
+	};
+
+	it('equals a fresh parse after every append, rewrite and truncation', () => {
+		for (let seed = 1; seed <= 40; seed++) {
+			const random = seededRandom(seed);
+			const file = path.join(
+				dir,
+				`01ARZ3NDEKTSV4RRFFQ69G5F${String(seed).padStart(2, '0')}.a.jsonl`,
+			);
+			let text = '';
+			let n = 0;
+			let at = Date.now() - 3_600_000;
+
+			for (let step = 0; step < 25; step++) {
+				const lines = Array.from({length: 1 + random(4)}, () =>
+					random(6) === 0 ? '{"broken' : event(n++),
+				).join('\n');
+				switch (random(6)) {
+					case 0:
+						// The start rewritten, the length grown.
+						text = text.replace(/n\d/, 'm0') + lines + '\n';
+						break;
+					case 1:
+						text = text.slice(0, random(text.length + 1)) + lines + '\n';
+						break;
+					case 2:
+						// No break after the last line.
+						text += lines;
+						break;
+					default:
+						text += lines + '\n';
+				}
+				fs.writeFileSync(file, text);
+				at += 1000;
+				fs.utimesSync(file, new Date(at), new Date(at));
+
+				const cached = parseOf(file);
+				clearParseCache();
+				const fresh = parseOf(file);
+				// The fresh parse is now the cached one the next step builds on.
+				expect(cached).toEqual(fresh);
+			}
+		}
 	});
 });

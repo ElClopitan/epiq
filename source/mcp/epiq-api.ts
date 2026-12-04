@@ -1,8 +1,8 @@
 export {
 	sync,
-	getEpiqState,
 	deriveGuiState,
 	getGuiState,
+	getIssueComments,
 	getIssueDescription,
 } from './api/state.js';
 export {
