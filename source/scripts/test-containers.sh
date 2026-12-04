@@ -15,6 +15,18 @@
 
 set -u
 
+# Both suites run in the epiq-e2e image. A machine that has never built it
+# (a fresh checkout, or a new host such as the arm64 Orin) would otherwise fail
+# both with "Unable to find image", so build it first, once. It is built from
+# this checkout, so it matches this machine's architecture.
+if ! docker image inspect epiq-e2e >/dev/null 2>&1; then
+	echo "epiq-e2e image not found; building it (npm run build:e2e:image)..."
+	if ! npm run build:e2e:image; then
+		echo "Could not build the epiq-e2e image; the e2e and collaboration suites cannot run." >&2
+		exit 1
+	fi
+fi
+
 log_dir=$(mktemp -d)
 trap 'rm -rf "$log_dir"' EXIT
 

@@ -22,8 +22,7 @@ describe('copyToClipboard', () => {
 	});
 
 	it('falls back to execCommand when navigator.clipboard is missing', async () => {
-		// @ts-ignore
-		delete navigator.clipboard;
+		Reflect.deleteProperty(navigator, 'clipboard');
 
 		const execCommand = vi.fn().mockReturnValue(true);
 		document.execCommand = execCommand;
@@ -53,8 +52,7 @@ describe('copyToClipboard', () => {
 	});
 
 	it('returns false when both methods fail', async () => {
-		// @ts-ignore
-		delete navigator.clipboard;
+		Reflect.deleteProperty(navigator, 'clipboard');
 
 		const execCommand = vi.fn().mockReturnValue(false);
 		document.execCommand = execCommand;
