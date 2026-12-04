@@ -22,7 +22,7 @@ describe('copyToClipboard', () => {
 	});
 
 	it('falls back to execCommand when navigator.clipboard is missing', async () => {
-		// @ts-ignore
+		// @ts-expect-error delete to simulate missing clipboard
 		delete navigator.clipboard;
 
 		const execCommand = vi.fn().mockReturnValue(true);
@@ -53,7 +53,7 @@ describe('copyToClipboard', () => {
 	});
 
 	it('returns false when both methods fail', async () => {
-		// @ts-ignore
+		// @ts-expect-error delete to simulate missing clipboard
 		delete navigator.clipboard;
 
 		const execCommand = vi.fn().mockReturnValue(false);
