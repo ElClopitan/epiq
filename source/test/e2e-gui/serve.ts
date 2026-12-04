@@ -67,6 +67,8 @@ const main = async () => {
 		fs.rmSync(HANDOFF_PATH, {force: true});
 		fs.rmSync(repoRoot, {recursive: true, force: true});
 		fs.rmSync(bareRepoRoot, {recursive: true, force: true});
+		// `seedProject` made it, so nothing else removes it.
+		fs.rmSync(handoff.globalDir, {recursive: true, force: true});
 		process.exit(0);
 	};
 
