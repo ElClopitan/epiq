@@ -35,6 +35,15 @@ const serve = async (repoRoot: string): Promise<string> => {
 	return `http://127.0.0.1:${address.port}`;
 };
 
+// Started by global-setup.ts with a stdin pipe that is never written to. It
+// closes when that process exits, however it exits, so a server whose runner
+// is gone shuts down instead of living on under init.
+let onParentGone = () => process.exit(1);
+if (process.env['EPIQ_GUI_E2E_EXIT_ON_STDIN_CLOSE']) {
+	process.stdin.on('close', () => onParentGone());
+	process.stdin.resume();
+}
+
 const main = async () => {
 	const repoRoot = await seedProject();
 	const bareRepoRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'epiq-gui-bare-'));
@@ -63,6 +72,7 @@ const main = async () => {
 
 	process.on('SIGTERM', shutdown);
 	process.on('SIGINT', shutdown);
+	onParentGone = shutdown;
 };
 
 void main();
