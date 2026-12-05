@@ -97,7 +97,9 @@ if [ $pushed -eq 1 ] && ! git diff --quiet HEAD --; then
 fi
 
 if [ $pushed -eq 1 ]; then
-	untracked=$(git ls-files --others --exclude-standard -- '*.ts' '*.tsx' '*.mts' '*.cts' '*.js' '*.mjs' '*.cjs' '*.jsx' '*.json')
+	# Claude Code writes .claude/settings.local.json (untracked; .claude/ is not
+	# ignored because it holds a tracked skill). tsc and vitest never read it.
+	untracked=$(git ls-files --others --exclude-standard -- '*.ts' '*.tsx' '*.mts' '*.cts' '*.js' '*.mjs' '*.cjs' '*.jsx' '*.json' ':(exclude).claude/settings.local.json')
 	if [ -n "$untracked" ]; then
 		echo "pre-push-fast: untracked files the checks would read; add, stash (-u) or remove them first:" >&2
 		echo "$untracked" >&2
