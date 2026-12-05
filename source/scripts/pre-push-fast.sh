@@ -37,6 +37,12 @@
 # splits into pieces that then fail prettier. That fails closed, and the repo
 # has no such paths.
 
+# One gate run at a time on this machine (fork-only): a second run waits for
+# the first. See gate-lock.sh for EPIQ_GATE_LOCK and EPIQ_GATE_LOCK_TIMEOUT.
+# shellcheck source=source/scripts/gate-lock.sh
+. "$(dirname "$0")/gate-lock.sh"
+gate_lock || exit 1
+
 set -u
 # File lists and the --exclude globs below are split on purpose; never expand
 # them as patterns here.

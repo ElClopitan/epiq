@@ -6,6 +6,12 @@
 # after the other rather than together — see `suites` below. Output is
 # buffered per job so a failure is readable rather than interleaved.
 
+# One gate run at a time on this machine (fork-only): a second run waits for
+# the first. See gate-lock.sh for EPIQ_GATE_LOCK and EPIQ_GATE_LOCK_TIMEOUT.
+# shellcheck source=source/scripts/gate-lock.sh
+. "$(dirname "$0")/gate-lock.sh"
+gate_lock || exit 1
+
 set -u
 
 BLUE='\033[0;34m'

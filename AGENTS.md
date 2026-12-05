@@ -23,6 +23,7 @@ Epiq is a git-backed issue board: a TUI, a browser GUI and an MCP server over on
 - **A piped test command always exits 0.** Redirect to a file, check the exit code, then read the file.
 - **vitest swallows console output.** A probe writes to a file.
 - **Run one Playwright run at a time.** Two runs share handoff files and fail each other.
+- **One gate run at a time per machine (fork-only).** `pre-push.sh` (so `npm run gate:full`) and `pre-push-fast.sh` take a machine-wide lock, `/tmp/epiq-gate.lock` (`EPIQ_GATE_LOCK`): a second run prints `gate: waiting for another gate run (pid, started, cwd)` and waits up to `EPIQ_GATE_LOCK_TIMEOUT` seconds (default 3600), then fails rather than run unlocked. A gate started inside a gate does not wait. See `source/scripts/gate-lock.sh`.
 - **GUI tests share one seeded repo per worker.** Name what a test writes uniquely per call, and seed events as the board's own user, or they leak into other tests.
 - **Never locate a GUI control by its `title`:** the tooltip layer strips it on hover. Use test ids.
 - **One React console warning fails the GUI suite**, usually a style shorthand overridden by a longhand.
