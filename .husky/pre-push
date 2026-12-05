@@ -1,8 +1,28 @@
 #!/usr/bin/env sh
 
+# Fork-only: git may run this directly (core.hooksPath .husky, which 1.19's
+# `prepare` sets) and skip husky's wrapper and ~/.config/husky/init.sh, so put
+# node on PATH here. On the Orin it lives in ~/.local/node/bin.
+if ! command -v npm >/dev/null 2>&1 && [ -x "$HOME/.local/node/bin/npm" ]; then
+	PATH="$HOME/.local/node/bin:$PATH"
+fi
+PATH="node_modules/.bin:$PATH"
+export PATH
+
 if [ ! -d node_modules ]; then
 	echo "pre-push: no node_modules, so the gate cannot run. Run npm install, or push with --no-verify on purpose." >&2
 	exit 1
 fi
 
-sh source/scripts/pre-push.sh
+if ! command -v npm >/dev/null 2>&1; then
+	echo "pre-push: npm is not on PATH, so the gate cannot run." >&2
+	exit 1
+fi
+
+# The fast gate by default; upstream's full gate (about 20 min on the Orin) with
+# EPIQ_GATE=full git push, or by hand with npm run gate:full.
+if [ "${EPIQ_GATE:-}" = "full" ]; then
+	sh source/scripts/pre-push.sh
+else
+	sh source/scripts/pre-push-fast.sh "$@"
+fi

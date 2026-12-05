@@ -1,0 +1,157 @@
+#!/usr/bin/env sh
+
+# Fork-only (ElClopitan/epiq): the fast pre-push gate. Upstream's full gate,
+# source/scripts/pre-push.sh, runs about 3000 tests in about 20 minutes on the
+# 8 GB Orin, and a gate that slow gets skipped. This one checks only what the
+# push changes:
+#
+#   - prettier --check and eslint --quiet on the changed .ts/.tsx files;
+#   - tsc --noEmit on the whole project (`npm run build`; about 30 s);
+#   - the unit tests related to the changed files (`vitest related`), which
+#     is every test that imports one of them, directly or not.
+#
+# No docker e2e, collaboration or GUI browser suites, and no build:npm. Those
+# stay in `npm run gate:full` (or `EPIQ_GATE=full git push`), and reviewers
+# run the suites for the area they review.
+#
+# Usage: the hook's own arguments and stdin (`<remote> <url>`, then one
+# `<local ref> <local sha> <remote ref> <remote sha>` line per ref).
+#
+# The base of each pushed ref is the remote's sha when this clone has it, else
+# its merge-base with <remote>/main (fork/main, origin/main as fallbacks).
+# With no stdin (a hand run), the base is the merge-base of HEAD and that main,
+# and the diff includes uncommitted changes. When no base can be found, a short
+# smoke list of unit tests runs instead (see `smoke` below).
+
+set -u
+# File lists and the --exclude globs below are split on purpose; never expand
+# them as patterns here.
+set -f
+
+BLUE='\033[0;34m'
+GREEN='\033[0;32m'
+RED='\033[0;31m'
+NC='\033[0m'
+
+remote=${1:-fork}
+zero=0000000000000000000000000000000000000000
+
+log_dir=$(mktemp -d)
+trap 'rm -rf "$log_dir"' EXIT
+changed=$log_dir/changed.txt
+: >"$changed"
+
+# Core parsing, event folding and persistence: the code nearly every command
+# goes through, in files that finish in seconds. Only used when the push has
+# no base to diff against (a new clone without <remote>/main, say).
+smoke='source/test/command-parser.test.ts source/test/event-load.test.ts source/test/event-materialize.test.ts source/test/event-persist.test.ts source/test/filter.test.ts'
+
+main_ref() {
+	for ref in "refs/remotes/$remote/main" refs/remotes/fork/main refs/remotes/origin/main; do
+		if git rev-parse -q --verify "$ref^{commit}" >/dev/null; then
+			echo "$ref"
+			return 0
+		fi
+	done
+	return 1
+}
+
+# Prints the base to diff a pushed sha against, or fails.
+base_of() {
+	sha=$1
+	remote_sha=$2
+	if [ "$remote_sha" != "$zero" ] && git cat-file -e "$remote_sha^{commit}" 2>/dev/null; then
+		echo "$remote_sha"
+		return 0
+	fi
+	main=$(main_ref) || return 1
+	git merge-base "$sha" "$main"
+}
+
+no_base=0
+pushed=0
+while read -r local_ref local_sha remote_ref remote_sha; do
+	[ -n "${local_sha:-}" ] || continue
+	# Deleting a remote ref pushes no code.
+	[ "$local_sha" = "$zero" ] && continue
+	pushed=1
+	if base=$(base_of "$local_sha" "$remote_sha"); then
+		git diff --name-only --diff-filter=ACMR "$base" "$local_sha" >>"$changed"
+	else
+		no_base=1
+	fi
+done
+
+if [ $pushed -eq 0 ]; then
+	# A hand run, or a push of deletions only: check HEAD and the working tree.
+	if main=$(main_ref) && base=$(git merge-base HEAD "$main"); then
+		git diff --name-only --diff-filter=ACMR "$base" >>"$changed"
+		echo "pre-push-fast: base $(git rev-parse --short "$base") ($main merge-base)"
+	else
+		no_base=1
+	fi
+fi
+
+sort -u "$changed" -o "$changed"
+# Only files that still exist: a later commit in the range may have removed one.
+code=$(grep -E '\.(ts|tsx|mts|cts|js|mjs|cjs|jsx)$' "$changed" | while read -r f; do [ -f "$f" ] && echo "$f"; done)
+ts=$(echo "$code" | grep -E '\.(ts|tsx)$')
+# e2e, collab and GUI tests need docker or a browser; they belong to gate:full.
+unit=$(echo "$code" | grep -vE '^source/test/(e2e|e2e-collab|e2e-gui)/')
+
+echo "${BLUE}Fast pre-push gate: $(wc -l <"$changed" | tr -d ' ') changed file(s). Full suites: npm run gate:full${NC}"
+
+run() {
+	name=$1
+	shift
+	"$@" >"$log_dir/$name.log" 2>&1
+	echo $? >"$log_dir/$name.rc"
+}
+
+skip() {
+	echo "$2" >"$log_dir/$1.log"
+	echo 0 >"$log_dir/$1.rc"
+}
+
+if [ -n "$ts" ]; then
+	# shellcheck disable=SC2086 # word splitting is the file list
+	run prettier npx prettier --check $ts &
+	# shellcheck disable=SC2086
+	run lint npx eslint --quiet --no-warn-ignored $ts &
+else
+	skip prettier 'no changed .ts/.tsx files'
+	skip lint 'no changed .ts/.tsx files'
+fi
+
+run typecheck npm run build &
+
+vitest_exclude='--exclude source/test/e2e/** --exclude source/test/e2e-collab/** --exclude source/test/e2e-gui/**'
+if [ $no_base -eq 1 ]; then
+	echo "pre-push-fast: no base to diff against; running the smoke list"
+	# shellcheck disable=SC2086
+	run test npx vitest run $vitest_exclude $smoke &
+elif [ -n "$unit" ]; then
+	# `related` takes the file list itself, so package.json and lockfile edits
+	# (which vitest's --changed treats as "rerun everything") do not turn the
+	# fast gate into the full unit suite. Dependency bumps: run gate:full.
+	# shellcheck disable=SC2086
+	run test npx vitest related --run --passWithNoTests $vitest_exclude $unit &
+else
+	skip test 'no changed source files; no unit tests to run'
+fi
+
+wait
+
+failed=0
+for name in prettier lint typecheck test; do
+	echo "--- $name ---"
+	cat "$log_dir/$name.log"
+	[ "$(cat "$log_dir/$name.rc")" -eq 0 ] || failed=1
+done
+
+if [ $failed -ne 0 ]; then
+	echo "${RED}Fast pre-push checks failed.${NC}"
+	exit 1
+fi
+
+echo "${GREEN}Fast pre-push checks passed.${NC}"

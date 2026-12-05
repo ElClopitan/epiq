@@ -65,6 +65,7 @@
 		"inspect:mcp": "npx @modelcontextprotocol/inspector",
 		"lint": "eslint .",
 		"lint:err": "eslint . --quiet",
+		"gate:full": "sh source/scripts/pre-push.sh",
 		"prepare": "node -e \"const {spawnSync: run} = require('child_process'); run('git', ['rev-parse', '--git-dir']).status === 0 && run('git', ['config', 'core.hooksPath', '.husky'])\""
 	},
 	"files": [
