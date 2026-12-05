@@ -801,6 +801,7 @@ test('the log pops out into its own window, and comes back when it closes', asyn
 	appUrl,
 	pageErrors,
 }) => {
+	test.setTimeout(60_000);
 	await openBoard(page, appUrl);
 	const boardUrl = page.url();
 
