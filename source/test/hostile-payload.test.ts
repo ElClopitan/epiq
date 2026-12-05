@@ -20,8 +20,11 @@ const TSX = fileURLToPath(
 );
 
 // Generous: a cold `tsx` start plus a replay of a dozen events. Anything that
-// reaches this is not slow, it is not finishing.
-const BOOT_TIMEOUT_MS = 30_000;
+// reaches this is not slow, it is not finishing. A boot takes about 2 s on a
+// quiet 6-core Orin and 6.5 s beside 18 busy loops, but the pre-push gate there
+// once took past 30 s for one (QP25JM7), so the bound sits just under the
+// 60 s test timeout: a hang still never finishes, and load no longer reads as one.
+const BOOT_TIMEOUT_MS = 50_000;
 
 const AUTHOR = {
 	userId: '01JCOLLAB0000000000000000',

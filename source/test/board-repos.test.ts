@@ -284,15 +284,45 @@ describe('resolving the list readers see', () => {
 	});
 
 	// A hostile log can name any number of repos; folding it must not hang a boot.
+	//
+	// Linear is judged against the same fold of a tenth of the log, in CPU time,
+	// not against a wall-clock bound. The pre-push gate on the 6-core Orin, with
+	// every suite running at once, slowed a 0.3 s fold past an absolute 2 s, and
+	// even a wall-clock ratio swung from 12x to 25x under load; this process's
+	// CPU time stayed at 12-13x quiet and beside 18 busy loops (QP25JM7). Ten
+	// times the repos costs about ten times the work when the fold is linear and
+	// far more when it is quadratic (a fold with a scan of every earlier event
+	// measured 60-70x), so the bound sits between them. Vitest's default pool
+	// gives each test file its own process, so no other file's work is counted.
 	it('folds a log naming twenty thousand repos in linear time', () => {
-		const events = Array.from({length: 20_000}, (_, index) =>
-			ev('connect.repo', {url: `https://example.com/r${index}.git`}),
-		);
+		const connects = (count: number) =>
+			Array.from({length: count}, (_, index) =>
+				ev('connect.repo', {url: `https://example.com/r${index}.git`}),
+			);
+		const small = connects(2_000);
+		const large = connects(20_000);
 
-		const started = performance.now();
-		const resolved = resolveRepos(foldRepoEvents(events));
+		const timeFold = (events: ReturnType<typeof ev>[]) => {
+			const started = process.cpuUsage();
+			const resolved = resolveRepos(foldRepoEvents(events));
+			const spent = process.cpuUsage(started);
+			return {resolved, cpuMs: (spent.user + spent.system) / 1000};
+		};
 
-		expect(performance.now() - started).toBeLessThan(2_000);
+		// Warm the JIT on the small log so no timed run is the cold one.
+		timeFold(small);
+
+		let fastestSmall = Number.POSITIVE_INFINITY;
+		let fastestLarge = Number.POSITIVE_INFINITY;
+		let resolved = resolveRepos(foldRepoEvents([]));
+		for (let run = 0; run < 3; run++) {
+			fastestSmall = Math.min(fastestSmall, timeFold(small).cpuMs);
+			const sample = timeFold(large);
+			fastestLarge = Math.min(fastestLarge, sample.cpuMs);
+			resolved = sample.resolved;
+		}
+
+		expect(fastestLarge / fastestSmall).toBeLessThan(30);
 		expect(resolved.live).toHaveLength(MAX_REPOS);
 		expect(resolved.overLimit).toHaveLength(20_000 - MAX_REPOS);
 	});
