@@ -526,6 +526,7 @@ export const TimeScrubber = ({
 	// Only the reply to the window this chart asked for, so a stale reply can't win.
 	const shownRef = useRef({timeline, commits});
 	const pendingRequestId = useRef<number | null>(null);
+	const windowsLanded = useRef(0);
 
 	// Held while the pointer is down: a new window mid-drag would move the ground
 	// under the pointer. Taken up on release.
@@ -539,6 +540,7 @@ export const TimeScrubber = ({
 	) {
 		pendingRequestId.current = null;
 		shownRef.current = {timeline, commits};
+		windowsLanded.current += 1;
 
 		if (armed.current) {
 			armed.current = false;
@@ -1256,6 +1258,7 @@ export const TimeScrubber = ({
 				layoutMode,
 				animate,
 				windowKey,
+				windowsLanded: windowsLanded.current,
 				showIssues,
 				showCommits,
 				issueScatter,

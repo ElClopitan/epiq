@@ -1,7 +1,7 @@
 // The chart's parts: baseline, highlight, bars, needle and hint.
 // Presentational; the maths is in lib/scrubber.
 
-import {memo, useEffect, useState} from 'react';
+import {memo, useEffect, useRef, useState} from 'react';
 import {GUI_THEME} from '../lib/gui-theme';
 import {
 	barGrowAnimation,
@@ -279,6 +279,54 @@ export const BucketHighlight = ({
 	/>
 );
 
+// Only bars present at mount animate in; the entrance is over when their own
+// animations are. Not a timer from mount: a CSS animation's clock starts at the
+// first frame after the commit, which under CPU load lands hundreds of ms late,
+// and a timer would strip the sweep's tail before its delay ran out, so those
+// bars popped in at full height without ever growing.
+const useBarEntrance = (): [
+	boolean,
+	(index: number) => (node: HTMLDivElement | null) => void,
+] => {
+	const [fresh, setFresh] = useState(true);
+	const nodes = useRef(new Map<number, HTMLDivElement>());
+
+	const register = (index: number) => (node: HTMLDivElement | null) => {
+		if (node) nodes.current.set(index, node);
+		else nodes.current.delete(index);
+	};
+
+	useEffect(() => {
+		let live = true;
+		const end = () => {
+			if (live) setFresh(false);
+		};
+
+		const animations = [...nodes.current.values()].flatMap(node =>
+			typeof node.getAnimations === 'function' ? node.getAnimations() : [],
+		);
+
+		// Nothing to wait on (no bars yet, motion reduced): the timer keeps the
+		// window in which a newly mounted bar still counts as the entrance.
+		if (animations.length === 0) {
+			const timeout = setTimeout(end, BAR_ENTRANCE_TOTAL_MS);
+			return () => {
+				live = false;
+				clearTimeout(timeout);
+			};
+		}
+
+		// Settled, not fulfilled: a bar unmounted mid-sweep cancels its animation.
+		void Promise.allSettled(animations.map(({finished}) => finished)).then(end);
+
+		return () => {
+			live = false;
+		};
+	}, []);
+
+	return [fresh, register];
+};
+
 const VolumeBarsImpl = ({
 	bars,
 	bucketCount,
@@ -303,20 +351,14 @@ const VolumeBarsImpl = ({
 	const widthPercent = 100 / bucketCount;
 	const barWidth = barWidthCss(bucketCount);
 	const growsUp = direction === 'up';
-
-	// Only bars present at mount animate in.
-	const [fresh, setFresh] = useState(true);
-
-	useEffect(() => {
-		const timeout = setTimeout(() => setFresh(false), BAR_ENTRANCE_TOTAL_MS);
-		return () => clearTimeout(timeout);
-	}, []);
+	const [fresh, register] = useBarEntrance();
 
 	return (
 		<>
 			{bars.map(({index, intensity}) => (
 				<div
 					key={index}
+					ref={register(index)}
 					data-testid={testId}
 					style={{
 						position: 'absolute',
@@ -364,12 +406,7 @@ const StackedVolumeBarsImpl = ({
 }) => {
 	const widthPercent = 100 / bucketCount;
 	const barWidth = barWidthCss(bucketCount);
-	const [fresh, setFresh] = useState(true);
-
-	useEffect(() => {
-		const timeout = setTimeout(() => setFresh(false), BAR_ENTRANCE_TOTAL_MS);
-		return () => clearTimeout(timeout);
-	}, []);
+	const [fresh, register] = useBarEntrance();
 
 	return (
 		<>
@@ -380,6 +417,7 @@ const StackedVolumeBarsImpl = ({
 				return (
 					<div
 						key={index}
+						ref={register(index)}
 						data-testid="line-bar"
 						data-share={share.toFixed(3)}
 						style={{

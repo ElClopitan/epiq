@@ -153,6 +153,9 @@ export type ScrubberChart = {
 	animate: boolean;
 	// Bumped on user-driven view changes only, to replay the entrance animation.
 	windowKey: string;
+	// Counts the requested windows taken up, entrance or not: a test's signal
+	// that the reply to its click has landed.
+	windowsLanded: number;
 	// Volume mode hides instantly; the scatter series get an exit instead, so
 	// they carry a presence rather than a bare flag.
 	showIssues: boolean;
@@ -391,6 +394,7 @@ export const ScrubberLayout = ({
 								data-testid="scrubber-track"
 								// Zero with no window yet, when a press asks for now.
 								data-axis-span={Math.round(axis.span)}
+								data-windows-landed={chart.windowsLanded}
 								ref={chart.pageRef}
 								className={PAGED_TRACK_CLASS}
 								onPointerDown={on.onPointerDown}

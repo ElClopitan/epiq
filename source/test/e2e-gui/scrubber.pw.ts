@@ -13,14 +13,24 @@ const WATCH_BAR_STARTS = `
 
 const RESET_STARTS = 'window.__starts = 0';
 
-const SAMPLE = `({
-	starts: window.__starts,
-	bars: document.querySelectorAll('div[style*="epiqScrubberGrow"]').length,
-})`;
+const GROWING = 'div[style*="epiqScrubberGrow"]';
+
+// Falsy until a window past `before` has landed, then the bars growing in the
+// frame it landed in: its whole entrance is drawn and none of it can have
+// finished yet. An object, so that nothing drawn still ends the wait.
+const BARS_ONCE_LANDED = (before: number) => `(() => {
+	const track = document.querySelector('[data-testid="scrubber-track"]');
+	if (Number(track?.getAttribute('data-windows-landed')) <= ${before}) return false;
+	return {bars: document.querySelectorAll('${GROWING}').length};
+})()`;
 
 // An entrance keyed to the click rather than to the arriving window runs once
 // against the previous scope's data and again when the new data lands, so the
-// starts outnumber the bars drawn.
+// starts outnumber the bars drawn. One cut short, as a wall-clock timer did
+// under CPU load, leaves the sweep's tail unstarted, so they fall short.
+//
+// No sleeps: the track counts the windows it has taken up, and a bar keeps its
+// animation until the animation has played out.
 test('a scope change animates each bar exactly once', async ({
 	page,
 	appUrl,
@@ -28,28 +38,36 @@ test('a scope change animates each bar exactly once', async ({
 }) => {
 	await page.goto(appUrl);
 	await expect(page.getByTestId('board-switcher')).toContainText('Default');
-	await page.waitForTimeout(1500);
+	const track = page.getByTestId('scrubber-track');
+	// The first window, an entrance of its own, has landed and played out.
+	await expect(track).not.toHaveAttribute('data-windows-landed', '0');
+	await expect(page.locator(GROWING)).toHaveCount(0);
 
 	await page.evaluate(WATCH_BAR_STARTS);
 
 	for (const scope of SCOPES) {
+		const before = Number(await track.getAttribute('data-windows-landed'));
+
 		await page.evaluate(RESET_STARTS);
 		await page.getByRole('button', {name: scope, exact: true}).click();
 
-		// Counted while the entrance is still running: a bar drops its animation
-		// once the sweep is over, so it is only identifiable during it.
-		await page.waitForTimeout(400);
-		const {bars} = await page.evaluate<{bars: number}>(SAMPLE);
+		const landed = await page.waitForFunction(BARS_ONCE_LANDED(before), null, {
+			polling: 'raf',
+		});
+		const {bars} = (await landed.jsonValue()) as {bars: number};
 
-		// Past the entrance (760ms) plus the round trip for the new window.
-		await page.waitForTimeout(1500);
-		const {starts} = await page.evaluate<{starts: number}>(SAMPLE);
+		// The entrance is over once no bar is still growing.
+		await expect(page.locator(GROWING)).toHaveCount(0);
+		const starts = await page.evaluate<number>('window.__starts');
 
 		expect(
 			bars,
 			`${scope}: nothing drawn, so the count proves nothing`,
 		).toBeGreaterThan(0);
-		expect(starts, `${scope}: bars animated more than once`).toBe(bars);
+		expect(
+			starts,
+			`${scope}: ${starts} bar entrances started for ${bars} bars drawn (more: animated twice; fewer: some never grew)`,
+		).toBe(bars);
 	}
 
 	expect(pageErrors).toEqual([]);
