@@ -15,16 +15,27 @@
 
 set -u
 
-# Both suites run in the epiq-e2e image. A machine that has never built it
-# (a fresh checkout, or a new host such as the arm64 Orin) would otherwise fail
-# both with "Unable to find image", so build it first, once. It is built from
-# this checkout, so it matches this machine's architecture.
-if ! docker image inspect epiq-e2e >/dev/null 2>&1; then
+# Compute the hash of the e2e image inputs. Rebuild the image when this changes
+# (package.json, package-lock.json, or the Dockerfile changed).
+deps_hash=$(cat package.json package-lock.json source/test/e2e/Dockerfile | sha256sum | cut -c1-16)
+
+# Check if the image exists and has the correct deps hash.
+existing_hash=$(docker image inspect -f '{{index .Config.Labels "epiq.deps"}}' epiq-e2e 2>/dev/null || true)
+
+if [ -z "$existing_hash" ]; then
 	echo "epiq-e2e image not found; building it (npm run build:e2e:image)..."
 	if ! npm run build:e2e:image; then
 		echo "Could not build the epiq-e2e image; the e2e and collaboration suites cannot run." >&2
 		exit 1
 	fi
+elif [ "$existing_hash" != "$deps_hash" ]; then
+	echo "epiq-e2e image has stale dependencies (label $existing_hash != $deps_hash); rebuilding..."
+	if ! npm run build:e2e:image; then
+		echo "Could not rebuild the epiq-e2e image; the e2e and collaboration suites cannot run." >&2
+		exit 1
+	fi
+else
+	echo "epiq-e2e image is up to date (label $existing_hash)."
 fi
 
 log_dir=$(mktemp -d)
