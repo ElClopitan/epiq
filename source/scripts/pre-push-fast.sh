@@ -20,13 +20,15 @@
 # The base of each pushed ref is the remote's sha when this clone has it, else
 # its merge-base with <remote>/main (fork/main, origin/main as fallbacks).
 # With no stdin (a hand run), the base is the merge-base of HEAD and that main,
-# and the diff includes uncommitted changes. When no base can be found, a short
-# smoke list of unit tests runs instead (see `smoke` below).
+# and the diff includes uncommitted changes and new untracked files (but not
+# .claude/settings.local.json). When no base can be found, a short smoke list
+# of unit tests runs instead (see `smoke` below).
 #
 # Every check reads the working tree, so a real push must push HEAD from a
 # clean tree: the gate refuses when a pushed sha is not HEAD, or when tracked
 # files have uncommitted changes. Only a hand run includes the working tree.
-# Untracked code and JSON files are refused too: tsc and vitest read them.
+# A real push also refuses untracked code and JSON files, because tsc and
+# vitest read them.
 
 set -u
 # File lists and the --exclude globs below are split on purpose; never expand
@@ -111,6 +113,7 @@ if [ $pushed -eq 0 ]; then
 	# A hand run, or a push of deletions only: check HEAD and the working tree.
 	if main=$(main_ref) && base=$(git merge-base HEAD "$main"); then
 		git diff --name-only --diff-filter=ACMR "$base" >>"$changed"
+		git ls-files --others --exclude-standard -- ':(exclude).claude/settings.local.json' >>"$changed"
 		echo "pre-push-fast: base $(git rev-parse --short "$base") ($main merge-base)"
 	else
 		no_base=1
