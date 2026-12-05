@@ -51,10 +51,12 @@ test('a scope change animates each bar exactly once', async ({
 		await page.evaluate(RESET_STARTS);
 		await page.getByRole('button', {name: scope, exact: true}).click();
 
-		const landed = await page.waitForFunction(BARS_ONCE_LANDED(before), null, {
-			polling: 'raf',
-		});
-		const {bars} = (await landed.jsonValue()) as {bars: number};
+		const landed = await page.waitForFunction<{bars: number}>(
+			BARS_ONCE_LANDED(before),
+			null,
+			{polling: 'raf'},
+		);
+		const {bars} = await landed.jsonValue();
 
 		// The entrance is over once no bar is still growing.
 		await expect(page.locator(GROWING)).toHaveCount(0);
