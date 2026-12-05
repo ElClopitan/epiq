@@ -1262,11 +1262,11 @@ describe('mcp tools', () => {
 				isDeleted: false,
 				rank,
 			});
-			const lane = (id: string, rank: string) => ({
+			const lane = (id: string, rank: string, board = 'board-rank') => ({
 				id,
 				title: id,
 				context: 'SWIMLANE' as const,
-				parentNodeId: 'board-rank',
+				parentNodeId: board,
 				readonly: false,
 				isDeleted: false,
 				rank,
@@ -1382,14 +1382,12 @@ describe('mcp tools', () => {
 					[fixtureId('rank-b'), 2],
 				]);
 			});
+
 			// Two tickets in a lane that is not in nodes, and one in a lane that exists
 			// but whose board is not in nodes: all three sort after every board-rank
 			// ticket.
 			it('sorts tickets in missing lanes after the known ones', async () => {
-				nodes['lane-noboard'] = {
-					...lane('lane-noboard', 'a0'),
-					parentNodeId: 'gone-board',
-				};
+				nodes['lane-noboard'] = lane('lane-noboard', 'a0', 'gone-board');
 				nodes[fixtureId('orphan-1')] = ticket('orphan-1', 'orphan-lane', 'a0');
 				nodes[fixtureId('orphan-2')] = ticket('orphan-2', 'orphan-lane', 'b0');
 				nodes[fixtureId('noboard-1')] = ticket(
@@ -1435,8 +1433,7 @@ describe('mcp tools', () => {
 			// rank tie decides the order.
 			it('lists tickets of a higher-ranked board first', async () => {
 				nodes['board-first'] = board('board-first', 'd0');
-				nodes['lane-first'] = lane('lane-first', 'a0');
-				nodes['lane-first'].parentNodeId = 'board-first';
+				nodes['lane-first'] = lane('lane-first', 'a0', 'board-first');
 				nodes[fixtureId('first-1')] = ticket('first-1', 'lane-first', 'a0');
 
 				try {
@@ -1452,6 +1449,15 @@ describe('mcp tools', () => {
 					const first1 = refs.indexOf(fixtureId('first-1'));
 					const rankC = refs.indexOf(fixtureId('rank-c'));
 					expect(first1).toBeLessThan(rankC);
+					const fixture = result.value
+						.filter(issue =>
+							['swimlane-1', 'swimlane-2', 'swimlane-3'].includes(
+								issue.swimlaneId,
+							),
+						)
+						.map(issue => refs.indexOf(issue.id));
+					expect(fixture.length).toBeGreaterThan(0);
+					expect(first1).toBeGreaterThan(Math.max(...fixture));
 				} finally {
 					delete nodes['board-first'];
 					delete nodes['lane-first'];

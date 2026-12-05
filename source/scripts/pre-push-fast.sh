@@ -162,7 +162,7 @@ skip() {
 if [ -n "$ts" ]; then
 	# shellcheck disable=SC2086 # word splitting is the file list
 	run prettier npx prettier --check $ts &
-	# shellcheck disable=SC2086
+	# shellcheck disable=SC2086 # word splitting is the file list
 	run lint npx eslint --quiet --no-warn-ignored $ts &
 else
 	skip prettier 'no changed .ts/.tsx files'
@@ -187,13 +187,13 @@ fi
 vitest_exclude='--exclude source/test/e2e/** --exclude source/test/e2e-collab/** --exclude source/test/e2e-gui/**'
 if [ $no_base -eq 1 ]; then
 	echo "pre-push-fast: no base to diff against; running the smoke list"
-	# shellcheck disable=SC2086
+	# shellcheck disable=SC2086 # word splitting is the exclude flags and file list
 	run test npx vitest run $vitest_exclude $smoke &
 elif [ -n "$unit" ]; then
 	# `related` takes the file list itself, so package.json and lockfile edits
 	# (which vitest's --changed treats as "rerun everything") do not turn the
 	# fast gate into the full unit suite. Dependency bumps: run gate:full.
-	# shellcheck disable=SC2086
+	# shellcheck disable=SC2086 # word splitting is the exclude flags and file list
 	run test npx vitest related --run --passWithNoTests $vitest_exclude $unit &
 else
 	skip test 'no changed source files; no unit tests to run'
