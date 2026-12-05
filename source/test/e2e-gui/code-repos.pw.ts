@@ -29,9 +29,20 @@ const gitIn =
 			.toString()
 			.trim();
 
+// Every repo makeUpstream makes, removed after each test whether it passed
+// or failed.
+const upstreams: string[] = [];
+
+test.afterEach(() => {
+	for (const dir of upstreams.splice(0)) {
+		fs.rmSync(dir, {recursive: true, force: true, maxRetries: 3});
+	}
+});
+
 /** A repo with `init` and, given a ref, a commit naming it. */
 const makeUpstream = (ref?: string, subject?: string): string => {
 	const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'epiq-gui-upstream-'));
+	upstreams.push(dir);
 	const git = gitIn(dir);
 
 	git('init', '-q', '-b', 'main');
@@ -252,7 +263,6 @@ test('a repo is previewed, connected on the confirm, and brings its commits to t
 		expect(connectedRepos(board)).toEqual([]);
 	});
 
-	fs.rmSync(upstream, {recursive: true, force: true});
 	expect(pageErrors).toEqual([]);
 });
 
@@ -305,7 +315,6 @@ test('a preview whose commits name no ticket warns, and its cancel writes nothin
 		await expect(page.getByTestId('settings-summary-repos')).toHaveText('None');
 	});
 
-	fs.rmSync(upstream, {recursive: true, force: true});
 	expect(pageErrors).toEqual([]);
 });
 
@@ -392,7 +401,6 @@ test('a cancel while the preview clones, or closing the panel, leaves nothing', 
 		expect(connectedRepos(board)).toEqual([]);
 	});
 
-	fs.rmSync(upstream, {recursive: true, force: true});
 	expect(pageErrors).toEqual([]);
 });
 
@@ -861,7 +869,6 @@ test('the Code series drops a repo whose box is unticked', async ({
 		await expect.poll(async () => await bars.count()).toBe(drawn);
 	});
 
-	fs.rmSync(upstream, {recursive: true, force: true});
 	expect(pageErrors).toEqual([]);
 });
 
@@ -922,7 +929,6 @@ test('a repo labelled in the panel is named so on its commits and in the filter'
 		).toHaveCount(1);
 	});
 
-	fs.rmSync(upstream, {recursive: true, force: true});
 	expect(pageErrors).toEqual([]);
 });
 
