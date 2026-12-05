@@ -1,4 +1,5 @@
 import {expect, test} from './fixtures.js';
+import {GROWING, landedAfter} from './landed.js';
 
 const SCOPES = ['Week', 'Month', 'Year', 'All'];
 
@@ -12,17 +13,6 @@ const WATCH_BAR_STARTS = `
 `;
 
 const RESET_STARTS = 'window.__starts = 0';
-
-const GROWING = 'div[style*="epiqScrubberGrow"]';
-
-// Falsy until a window past `before` has landed, then the bars growing in the
-// frame it landed in: its whole entrance is drawn and none of it can have
-// finished yet. An object, so that nothing drawn still ends the wait.
-const BARS_ONCE_LANDED = (before: number) => `(() => {
-	const track = document.querySelector('[data-testid="scrubber-track"]');
-	if (Number(track?.getAttribute('data-windows-landed')) <= ${before}) return false;
-	return {bars: document.querySelectorAll('${GROWING}').length};
-})()`;
 
 // An entrance keyed to the click rather than to the arriving window runs once
 // against the previous scope's data and again when the new data lands, so the
@@ -52,7 +42,10 @@ test('a scope change animates each bar exactly once', async ({
 		await page.getByRole('button', {name: scope, exact: true}).click();
 
 		const landed = await page.waitForFunction<{bars: number}>(
-			BARS_ONCE_LANDED(before),
+			landedAfter(
+				before,
+				`{bars: document.querySelectorAll('${GROWING}').length}`,
+			),
 			null,
 			{polling: 'raf'},
 		);

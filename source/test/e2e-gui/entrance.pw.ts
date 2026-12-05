@@ -1,4 +1,5 @@
 import {expect, test} from './fixtures.js';
+import {GROWING, PLAYING, landedAfter} from './landed.js';
 
 // The bars animate through CSS; the scatter is drawn to a canvas and marks its
 // own entrance with a data attribute instead. Both count as an entrance.
@@ -25,21 +26,6 @@ const WATCH = `
 
 const RESET = 'window.__grow = 0';
 const READ = 'window.__grow';
-
-const GROWING = 'div[style*="epiqScrubberGrow"]';
-const PLAYING = '[data-entrance="playing"]';
-
-// Falsy until a window past `before` has landed, then what is entering in the
-// frame it landed in: an entrance keyed to that window has started by then and
-// cannot have finished. An object, so that nothing entering still ends the wait.
-const ONCE_LANDED = (before: number) => `(() => {
-	const track = document.querySelector('[data-testid="scrubber-track"]');
-	if (Number(track?.getAttribute('data-windows-landed')) <= ${before}) return false;
-	return {
-		growing: document.querySelectorAll('${GROWING}').length,
-		playing: document.querySelectorAll('${PLAYING}').length,
-	};
-})()`;
 
 test.setTimeout(180_000);
 
@@ -73,7 +59,14 @@ test('the entrance plays for view changes, not for incoming data', async ({
 	// would prove nothing. Opening it refetches once.
 	const beforeLog = await landed();
 	await page.getByTestId('log-toggle').click();
-	await page.waitForFunction(ONCE_LANDED(beforeLog), null, {polling: 'raf'});
+	await page.waitForFunction(
+		landedAfter(
+			beforeLog,
+			`{growing: document.querySelectorAll('${GROWING}').length, playing: document.querySelectorAll('${PLAYING}').length}`,
+		),
+		null,
+		{polling: 'raf'},
+	);
 	await settled();
 
 	await page.evaluate(WATCH);
@@ -82,7 +75,14 @@ test('the entrance plays for view changes, not for incoming data', async ({
 	const beforeScope = await landed();
 	await page.evaluate(RESET);
 	await page.getByRole('button', {name: 'Week', exact: true}).click();
-	await page.waitForFunction(ONCE_LANDED(beforeScope), null, {polling: 'raf'});
+	await page.waitForFunction(
+		landedAfter(
+			beforeScope,
+			`{growing: document.querySelectorAll('${GROWING}').length, playing: document.querySelectorAll('${PLAYING}').length}`,
+		),
+		null,
+		{polling: 'raf'},
+	);
 	await expect
 		.poll(() => page.evaluate<number>(READ), {
 			message: 'a scope change should animate',
@@ -117,13 +117,18 @@ test('the entrance plays for view changes, not for incoming data', async ({
 	await expect(page.getByText(title, {exact: true}).first()).toBeVisible();
 	// The window refetched for that state has landed; an entrance would be
 	// drawn in this very frame if data alone triggered one.
-	const onLanding = await page.waitForFunction(ONCE_LANDED(beforeData), null, {
-		polling: 'raf',
-	});
-	const entering = (await onLanding.jsonValue()) as {
+	const onLanding = await page.waitForFunction<{
 		growing: number;
 		playing: number;
-	};
+	}>(
+		landedAfter(
+			beforeData,
+			`{growing: document.querySelectorAll('${GROWING}').length, playing: document.querySelectorAll('${PLAYING}').length}`,
+		),
+		null,
+		{polling: 'raf'},
+	);
+	const entering = await onLanding.jsonValue();
 	await settled();
 	const onIncomingData = await page.evaluate<number>(READ);
 
