@@ -53,7 +53,9 @@ const sandbox = () => {
 			...extra,
 		};
 		// This file runs inside the real gate, whose lock must not leak in.
-		delete env['EPIQ_GATE_LOCK_HELD'];
+		if (!('EPIQ_GATE_LOCK_HELD' in extra)) {
+			delete env['EPIQ_GATE_LOCK_HELD'];
+		}
 		if (!('EPIQ_GATE_LOCK_TIMEOUT' in extra)) {
 			delete env['EPIQ_GATE_LOCK_TIMEOUT'];
 		}
@@ -187,6 +189,31 @@ describe.skipIf(!hasFlock)('gate lock', () => {
 				/^gate: gave up after 1s waiting for another gate run .*not running unlocked/m,
 			);
 			expect(times(late.trace, 'start')).toHaveLength(0);
+		} finally {
+			killGroup(holder);
+		}
+	});
+
+	it('takes the lock when EPIQ_GATE_LOCK_HELD names a live pid that is not the holder', async () => {
+		const {run} = sandbox();
+		const holder = run('holder', FULL, {GATE_SLEEP: '30'});
+		try {
+			await until(
+				'the holder to start',
+				() => times(holder.trace, 'start').length > 0,
+			);
+			// This test's own pid: alive, but not the gate shell the lock names.
+			const foreign = run('foreign', FAST, {
+				EPIQ_GATE_LOCK_HELD: String(process.pid),
+				EPIQ_GATE_LOCK_TIMEOUT: '1',
+			});
+			const result = await foreign.done;
+
+			expect(result.code).not.toBe(0);
+			expect(result.stderr).toMatch(
+				/^gate: gave up after 1s waiting for another gate run .*not running unlocked/m,
+			);
+			expect(times(foreign.trace, 'start')).toHaveLength(0);
 		} finally {
 			killGroup(holder);
 		}

@@ -15,7 +15,11 @@
 #                           rather than running unlocked
 #   EPIQ_GATE_LOCK_HELD     set by gate_lock to the holder's pid, so a gate
 #                           started inside a gate (gate:full by hand, then a
-#                           push from a test, say) runs without waiting on itself
+#                           push from a test, say) runs without waiting on itself.
+#                           It skips the lock only while that pid is alive and is
+#                           the owner named on the first line of <lock>.info; any
+#                           other pid (stale, or another process's) is ignored
+#                           and the run takes the lock as usual
 #
 # Without flock (macOS, git-bash) the run warns and goes ahead unlocked.
 #
@@ -27,8 +31,14 @@
 # exiting, however it exits: normally, on a signal, or on kill -9.
 
 gate_lock() {
+	# Only the real holder may skip: the keeper writes its owner's pid as the
+	# first line of <lock>.info once it has the lock.
 	if [ -n "${EPIQ_GATE_LOCK_HELD:-}" ] && kill -0 "$EPIQ_GATE_LOCK_HELD" 2>/dev/null; then
-		return 0
+		gate_lock_owner=
+		{ read -r gate_lock_owner; } 2>/dev/null <"${EPIQ_GATE_LOCK:-/tmp/epiq-gate.lock}.info" || :
+		if [ "$gate_lock_owner" = "$EPIQ_GATE_LOCK_HELD" ]; then
+			return 0
+		fi
 	fi
 
 	if ! command -v flock >/dev/null 2>&1; then
