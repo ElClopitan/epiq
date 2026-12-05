@@ -130,7 +130,7 @@ if [ $pushed -eq 0 ]; then
 		# Every untracked path routes the checks (conservative); only code and
 		# JSON count as changed files, as on a real push.
 		git -c core.quotePath=false ls-files --others --exclude-standard -- ':(exclude).claude/settings.local.json' >>"$touched"
-		# shellcheck disable=SC2086
+		# shellcheck disable=SC2086 # word splitting is the pathspec list
 		git -c core.quotePath=false ls-files --others --exclude-standard -- $code_pathspecs >>"$changed"
 		echo "pre-push-fast: base $(git rev-parse --short "$base") ($main merge-base)"
 	else

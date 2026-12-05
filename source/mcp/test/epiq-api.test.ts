@@ -1253,6 +1253,15 @@ describe('mcp tools', () => {
 		// `epiq_issue_move position` sets a rank; the list has to honour it, or
 		// moving a ticket to the top of a lane steers nothing that reads the list.
 		describe('lane order', () => {
+			const board = (id: string, rank: string) => ({
+				id,
+				title: id,
+				context: 'BOARD' as const,
+				parentNodeId: 'workspace-1',
+				readonly: false,
+				isDeleted: false,
+				rank,
+			});
 			const lane = (id: string, rank: string) => ({
 				id,
 				title: id,
@@ -1277,15 +1286,7 @@ describe('mcp tools', () => {
 			// shows C, A, B. The second lane's tickets rank below all of the
 			// first's, so only a sort by lane first keeps them after it.
 			const added = {
-				'board-rank': {
-					id: 'board-rank',
-					title: 'Rank board',
-					context: 'BOARD' as const,
-					parentNodeId: 'workspace-1',
-					readonly: false,
-					isDeleted: false,
-					rank: 'e0',
-				},
+				'board-rank': board('board-rank', 'e0'),
 				'lane-rank-2': lane('lane-rank-2', 'b0'),
 				'lane-rank-1': lane('lane-rank-1', 'a0'),
 				[fixtureId('rank-a')]: ticket('rank-a', 'lane-rank-1', 'b0'),
@@ -1429,17 +1430,11 @@ describe('mcp tools', () => {
 				}
 			});
 
-			// A board ranked before board-rank has its tickets listed first.
+			// A board ranked before board-rank has its tickets listed first. d0 sits
+			// between the fixture boards (a0, b0, c0) and board-rank (e0), so no
+			// rank tie decides the order.
 			it('lists tickets of a higher-ranked board first', async () => {
-				nodes['board-first'] = {
-					id: 'board-first',
-					title: 'First board',
-					context: 'BOARD' as const,
-					parentNodeId: 'workspace-1',
-					readonly: false,
-					isDeleted: false,
-					rank: 'a0',
-				};
+				nodes['board-first'] = board('board-first', 'd0');
 				nodes['lane-first'] = lane('lane-first', 'a0');
 				nodes['lane-first'].parentNodeId = 'board-first';
 				nodes[fixtureId('first-1')] = ticket('first-1', 'lane-first', 'a0');
