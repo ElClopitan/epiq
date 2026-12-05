@@ -105,25 +105,31 @@ test('moves survive the sync each one schedules', async ({
 	appUrl,
 	repoRoot,
 }) => {
-	givenARemote(repoRoot);
+	const bare = givenARemote(repoRoot);
 
-	await page.goto(appUrl);
-	await expect(page.getByTestId('board-switcher')).toContainText('Default');
+	let outcomes: {title: string; lane: string | null; want: string}[];
+	try {
+		await page.goto(appUrl);
+		await expect(page.getByTestId('board-switcher')).toContainText('Default');
 
-	const {outcomes, results} = await page.evaluate<{
-		outcomes: {title: string; lane: string | null; want: string}[];
-		results: string[];
-	}>(SCRIPT);
+		let results: string[];
+		({outcomes, results} = await page.evaluate<{
+			outcomes: {title: string; lane: string | null; want: string}[];
+			results: string[];
+		}>(SCRIPT));
 
-	console.log('[move results]', JSON.stringify(results));
-	for (const outcome of outcomes) {
-		const ok = outcome.lane === outcome.want;
-		console.log(
-			`  ${ok ? 'OK  ' : 'FAIL'} ${outcome.title} -> ${outcome.lane}`,
-		);
+		console.log('[move results]', JSON.stringify(results));
+		for (const outcome of outcomes) {
+			const ok = outcome.lane === outcome.want;
+			console.log(
+				`  ${ok ? 'OK  ' : 'FAIL'} ${outcome.title} -> ${outcome.lane}`,
+			);
+		}
+	} finally {
+		// The bare remote lives outside the seeded repo, so nothing else removes it.
+		execSync(`git -C "${repoRoot}" remote remove origin`, {stdio: 'ignore'});
+		fs.rmSync(bare, {recursive: true, force: true});
 	}
-
-	execSync(`git -C "${repoRoot}" remote remove origin`, {stdio: 'ignore'});
 
 	const failures = outcomes.filter(o => o.lane !== o.want);
 	expect(failures, JSON.stringify(failures)).toHaveLength(0);
