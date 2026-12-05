@@ -22,6 +22,10 @@
 # With no stdin (a hand run), the base is the merge-base of HEAD and that main,
 # and the diff includes uncommitted changes. When no base can be found, a short
 # smoke list of unit tests runs instead (see `smoke` below).
+#
+# Every check reads the working tree, so a real push must push HEAD from a
+# clean tree: the gate refuses when a pushed sha is not HEAD, or when tracked
+# files have uncommitted changes. Only a hand run includes the working tree.
 
 set -u
 # File lists and the --exclude globs below are split on purpose; never expand
@@ -75,12 +79,21 @@ while read -r local_ref local_sha remote_ref remote_sha; do
 	# Deleting a remote ref pushes no code.
 	[ "$local_sha" = "$zero" ] && continue
 	pushed=1
+	if [ "$(git rev-parse -q --verify "$local_sha^{commit}")" != "$(git rev-parse HEAD)" ]; then
+		echo "pre-push-fast: pushing $(git rev-parse --short "$local_sha") but HEAD is $(git rev-parse --short HEAD); check it out first (the gate tests the working tree)" >&2
+		exit 1
+	fi
 	if base=$(base_of "$local_sha" "$remote_sha"); then
 		git diff --name-only --diff-filter=ACMR "$base" "$local_sha" >>"$changed"
 	else
 		no_base=1
 	fi
 done
+
+if [ $pushed -eq 1 ] && ! git diff --quiet HEAD --; then
+	echo "pre-push-fast: uncommitted changes to tracked files; commit or stash them first" >&2
+	exit 1
+fi
 
 if [ $pushed -eq 0 ]; then
 	# A hand run, or a push of deletions only: check HEAD and the working tree.
