@@ -22,19 +22,6 @@ export type SeedTui = {
 // point, even mid-seed, can remove it.
 const leftovers: Array<() => void> = [];
 
-const rmWithRetry = (p: string, opts: {recursive: boolean; force: boolean}) => {
-	let attempt = 0;
-	while (true) {
-		try {
-			fs.rmSync(p, opts);
-			return;
-		} catch (e) {
-			attempt++;
-			if (attempt >= 3) throw e;
-		}
-	}
-};
-
 // Stops any seed TUI still running and removes the temp dirs seeds made.
 export const removeSeedDirs = () => {
 	for (const remove of leftovers.splice(0)) remove();
@@ -44,7 +31,7 @@ export const startSeedTui = (): SeedTui => {
 	const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'epiq-gui-e2e-'));
 	leftovers.push(() => {
 		try {
-			rmWithRetry(cwd, {recursive: true, force: true});
+			fs.rmSync(cwd, {recursive: true, force: true, maxRetries: 3});
 		} catch {
 			/* ENOTEMPTY etc */
 		}
@@ -56,7 +43,7 @@ export const startSeedTui = (): SeedTui => {
 	);
 	leftovers.push(() => {
 		try {
-			rmWithRetry(globalDir, {recursive: true, force: true});
+			fs.rmSync(globalDir, {recursive: true, force: true, maxRetries: 3});
 		} catch {
 			/* ENOTEMPTY etc */
 		}
