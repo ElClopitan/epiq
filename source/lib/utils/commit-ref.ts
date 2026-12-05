@@ -17,23 +17,35 @@ export type CommitRefVerdict = {ok: true} | {ok: false; reason: string};
 const looksLikeRef = (token: string): boolean =>
 	CROCKFORD.test(token.toUpperCase());
 
+/**
+ * The subject's leading token, upper-cased, when it could be a ref and so
+ * needs the board to judge; null for a subject no board could refuse.
+ */
+export const refToken = (subject: string): string | null => {
+	const trimmed = subject.trim();
+	if (!trimmed) return null;
+
+	if (EXEMPT.some(pattern => pattern.test(trimmed))) return null;
+
+	const token = (trimmed.split(/\s+/)[0] ?? '').toUpperCase();
+
+	return token && looksLikeRef(token) ? token : null;
+};
+
 /** `knownIds` is every node id; refs are derived here, not by the caller. */
 export const checkCommitRef = (
 	subject: string,
 	knownIds: Iterable<string>,
 ): CommitRefVerdict => {
 	const trimmed = subject.trim();
-	if (!trimmed) return {ok: true};
-
-	if (EXEMPT.some(pattern => pattern.test(trimmed))) return {ok: true};
-
-	const token = (trimmed.split(/\s+/)[0] ?? '').toUpperCase();
-	if (!token || !looksLikeRef(token)) return {ok: true};
+	const token = refToken(trimmed);
+	if (token === null) return {ok: true};
 
 	const refs = new Set<string>();
 	for (const id of knownIds) refs.add(nodeRef(id));
 
-	// Nothing to check against: an empty or unreadable board never blocks.
+	// Nothing to check against. What an unread board means is the caller's
+	// call: the commit-msg hook refuses a full ref (commit-ref-board.ts).
 	if (refs.size === 0) return {ok: true};
 
 	if (refs.has(token)) return {ok: true};

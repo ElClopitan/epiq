@@ -1,10 +1,15 @@
-import {spawn} from 'node:child_process';
+import {execFileSync, spawn} from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {describe, expect, it} from 'vitest';
+import {withoutRepositoryOverrides} from '../git/git-utils.js';
 import {isFail} from '../lib/model/result-types.js';
 import {initProject} from '../lib/project-setup/init-project.js';
+import {
+	BoardReaders,
+	checkCommitMsg,
+} from '../lib/utils/commit-ref-board.js';
 import {
 	cloneRepo,
 	commitFile,
@@ -25,7 +30,7 @@ const TSX = fileURLToPath(
 	new URL('../../node_modules/.bin/tsx', import.meta.url),
 );
 
-const WARNING = /^commit-msg: no board events found at .+; ref check skipped$/m;
+const UNREAD = /looks like a ticket ref, but no board could be read/;
 
 useTempHome();
 
@@ -60,6 +65,45 @@ const initialised = async () => {
 // The last seven characters of a node id are its ref.
 const refOf = (id: string): string => id.slice(-7);
 
+const workspaceRef = (
+	events: ReadonlyArray<{action: string; payload: unknown}>,
+): string => {
+	const workspace = events.find(event => event.action === 'init.workspace');
+	const {id} = workspace!.payload as {id: string};
+
+	return refOf(id);
+};
+
+const git = (repoRoot: string, ...args: string[]): string =>
+	execFileSync('git', args, {
+		cwd: repoRoot,
+		encoding: 'utf8',
+		env: withoutRepositoryOverrides(process.env),
+	});
+
+// What zz-orin hit (KDB85S6): the state branch is there, its worktree is not.
+const loseWorktree = (stateBranchRoot: string): void => {
+	fs.rmSync(stateBranchRoot, {recursive: true, force: true});
+};
+
+// No board anywhere: no worktree, and no state branch, local or remote.
+const loseBoard = (
+	repoRoot: string,
+	stateBranchRoot: string,
+	stateBranch: string,
+): void => {
+	loseWorktree(stateBranchRoot);
+	git(repoRoot, 'worktree', 'prune');
+	for (const ref of [
+		`refs/heads/${stateBranch}`,
+		`refs/remotes/origin/${stateBranch}`,
+	]) {
+		if (git(repoRoot, 'for-each-ref', ref).trim()) {
+			git(repoRoot, 'update-ref', '-d', ref);
+		}
+	}
+};
+
 const runHook = (repoRoot: string, subject: string) =>
 	new Promise<{code: number | null; stderr: string}>((resolve, reject) => {
 		const messagePath = path.join(makeTempDir(), 'COMMIT_EDITMSG');
@@ -80,46 +124,89 @@ const runHook = (repoRoot: string, subject: string) =>
 	});
 
 describe('the commit-msg ref check', () => {
-	// What zz-orin hit: the state branch is there, its worktree is not, so the
-	// board reads as empty and every ref used to pass without a word.
-	it('warns, and still allows the commit, when the state branch has no readable events', async () => {
-		const {repoRoot, stateBranchRoot} = await initialised();
-		fs.rmSync(stateBranchRoot, {recursive: true, force: true});
-
-		const {code, stderr} = await runHook(repoRoot, 'ZZZZZZZ test');
-
-		expect(stderr).toMatch(WARNING);
-		expect(stderr).toContain(stateBranchRoot);
-		expect(stderr).not.toContain('Commit refused');
-		expect(code).toBe(0);
-	}, 60_000);
-
-	it('checks refs against the board without a warning when it has events', async () => {
+	it('checks refs against the board when the worktree has events', async () => {
 		const {repoRoot, defaultEvents} = await initialised();
-		const workspace = defaultEvents.find(
-			event => event.action === 'init.workspace',
-		);
-		const {id} = workspace!.payload as {id: string};
 
-		const good = await runHook(repoRoot, `${refOf(id)} do a thing`);
-		expect(good.stderr).not.toMatch(WARNING);
+		const good = await runHook(
+			repoRoot,
+			`${workspaceRef(defaultEvents)} do a thing`,
+		);
+		expect(good.stderr).toBe('');
 		expect(good.code).toBe(0);
 
 		const bad = await runHook(repoRoot, 'ZZZZZZZ test');
-		expect(bad.stderr).not.toMatch(WARNING);
 		expect(bad.stderr).toContain('Commit refused');
 		expect(bad.stderr).toContain('matches no ticket');
 		expect(bad.code).toBe(1);
 	}, 60_000);
 
-	// No board to have lost: nothing to warn about.
-	it('stays quiet when the project has no state branch', async () => {
+	it('finds the ticket in the state branch when the worktree is missing', async () => {
+		const {repoRoot, stateBranchRoot, defaultEvents} = await initialised();
+		loseWorktree(stateBranchRoot);
+
+		const {code, stderr} = await runHook(
+			repoRoot,
+			`${workspaceRef(defaultEvents)} do a thing`,
+		);
+
+		expect(stderr).toBe('');
+		expect(code).toBe(0);
+	}, 60_000);
+
+	it('refuses a ref the state branch does not have when the worktree is missing', async () => {
+		const {repoRoot, stateBranchRoot} = await initialised();
+		loseWorktree(stateBranchRoot);
+
+		const {code, stderr} = await runHook(repoRoot, 'ZZZZZZZ test');
+
+		expect(stderr).toContain('Commit refused');
+		expect(stderr).toContain('matches no ticket');
+		expect(code).toBe(1);
+	}, 60_000);
+
+	// Used to warn and allow (TYGJA0E); every made-up ref then passed.
+	it('refuses a ref when no board can be read from the worktree or git', async () => {
+		const {repoRoot, stateBranchRoot, stateBranch} = await initialised();
+		loseBoard(repoRoot, stateBranchRoot, stateBranch);
+
+		const {code, stderr} = await runHook(repoRoot, 'ZZZZZZZ test');
+
+		expect(stderr).toMatch(UNREAD);
+		expect(stderr).toContain(stateBranchRoot);
+		expect(stderr).toContain(`refs/heads/${stateBranch}`);
+		expect(stderr).toContain(`refs/remotes/origin/${stateBranch}`);
+		expect(stderr).toContain('run `epiq`');
+		expect(code).toBe(1);
+	}, 60_000);
+
+	it('refuses a ref in a project whose state branch was never fetched', async () => {
 		const repoRoot = await plainRepo();
 		writeProjectFile(repoRoot);
 
 		const {code, stderr} = await runHook(repoRoot, 'ZZZZZZZ test');
 
+		expect(stderr).toMatch(UNREAD);
+		expect(code).toBe(1);
+	}, 60_000);
+
+	it('allows a subject with no ref when no board can be read', async () => {
+		const {repoRoot, stateBranchRoot, stateBranch} = await initialised();
+		loseBoard(repoRoot, stateBranchRoot, stateBranch);
+
+		const {code, stderr} = await runHook(repoRoot, 'Fix the build');
+
 		expect(stderr).toBe('');
+		expect(code).toBe(0);
+	}, 60_000);
+
+	// Shorter than a ref: as likely a word as a truncated ref.
+	it('allows, with a note, a short ref-shaped word when no board can be read', async () => {
+		const {repoRoot, stateBranchRoot, stateBranch} = await initialised();
+		loseBoard(repoRoot, stateBranchRoot, stateBranch);
+
+		const {code, stderr} = await runHook(repoRoot, 'Add a thing');
+
+		expect(stderr).toContain('"ADD" not checked');
 		expect(code).toBe(0);
 	}, 60_000);
 
@@ -131,4 +218,66 @@ describe('the commit-msg ref check', () => {
 		expect(stderr).toBe('');
 		expect(code).toBe(0);
 	}, 60_000);
+});
+
+describe('checkCommitMsg', () => {
+	const throwing: BoardReaders = {
+		fromWorktree: () => {
+			throw new Error('boom');
+		},
+		fromGit: async () => {
+			throw new Error('boom');
+		},
+	};
+
+	it('refuses a ref when checking it throws', async () => {
+		const verdict = await checkCommitMsg({
+			subject: 'ZZZZZZZ test',
+			repoRoot: '/nowhere',
+			readers: throwing,
+		});
+
+		expect(verdict.code).toBe(1);
+		expect(verdict.stderr).toContain('checking it failed: boom');
+	});
+
+	it('refuses a ref when only the git read throws', async () => {
+		const verdict = await checkCommitMsg({
+			subject: 'ZZZZZZZ test',
+			repoRoot: '/nowhere',
+			readers: {
+				fromWorktree: () => ({where: 'w', ids: [], note: 'missing'}),
+				fromGit: throwing.fromGit,
+			},
+		});
+
+		expect(verdict.code).toBe(1);
+		expect(verdict.stderr).toContain('checking it failed: boom');
+	});
+
+	it('allows a subject with no ref without reading any board', async () => {
+		const verdict = await checkCommitMsg({
+			subject: 'Fix the build',
+			repoRoot: '/nowhere',
+			readers: throwing,
+		});
+
+		expect(verdict).toEqual({code: 0, stderr: ''});
+	});
+
+	it('checks a ref the worktree lacks against the state branch', async () => {
+		const id = '01HZZZZZZZZZZZZZZZZZABCDEFG';
+		const verdict = await checkCommitMsg({
+			subject: 'BCDEFG0 x',
+			repoRoot: '/nowhere',
+			readers: {
+				fromWorktree: () => ({where: 'w', ids: [id], note: '1 nodes'}),
+				fromGit: async () => [
+					{where: 'g', ids: ['01HZZZZZZZZZZZZZZZZZBCDEFG0'], note: '1 nodes'},
+				],
+			},
+		});
+
+		expect(verdict).toEqual({code: 0, stderr: ''});
+	});
 });

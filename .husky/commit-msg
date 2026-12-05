@@ -4,8 +4,10 @@
 # commit to a ticket is an exact prefix match, so a ref one character short
 # matches nothing and reports nothing — this is where that becomes visible.
 #
-# The script fails open on anything it cannot determine, so a missing board or
-# an unreadable log never blocks a commit.
+# Fails closed on a ref: a subject that starts with a full ref-shaped token
+# is refused unless the board (the state worktree, or else the state branch in
+# git) has that ticket, so a missing worktree cannot switch the check off.
+# A subject with no ref is never blocked by a missing board or tool.
 
 # Fork-only: git may run this directly (core.hooksPath .husky) and skip husky's
 # init.sh, so put node on PATH here, as .husky/pre-push does.
@@ -13,10 +15,17 @@ if ! command -v npx >/dev/null 2>&1 && [ -x "$HOME/.local/node/bin/npx" ]; then
 	PATH="$HOME/.local/node/bin:$PATH"
 	export PATH
 fi
-# No node: fail open, like a missing board.
-command -v npx >/dev/null 2>&1 || exit 0
 
-# Without npm install, npx would fetch tsx from the network.
-[ -d node_modules ] || exit 0
+# Without node, or without npm install (npx would fetch tsx from the network),
+# nothing can read the board: refuse a full ref-shaped first word (seven
+# Crockford base32 characters, as the script does), allow anything else.
+if ! command -v npx >/dev/null 2>&1 || [ ! -d node_modules ]; then
+	first=$(head -n 1 "$1" 2>/dev/null | awk '{print $1}')
+	if printf '%s\n' "$first" | grep -Eq '^[0-9A-HJKMNP-TV-Za-hjkmnp-tv-z]{7}$'; then
+		printf '\nCommit refused: "%s" looks like a ticket ref, but the ref check cannot run here (no node, or no node_modules: run npm install).\n\nCommit without a ref, or fix it. --no-verify skips this check.\n\n' "$first" >&2
+		exit 1
+	fi
+	exit 0
+fi
 
 npx tsx source/scripts/check-commit-ref.ts "$1"

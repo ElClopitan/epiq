@@ -1,13 +1,16 @@
 /**
  * `commit-msg` hook: refuse a commit whose subject starts with a broken ticket
- * ref, or that stages a project file from another project. Fails open, but
- * says so when a project with a state branch reads as an empty board.
+ * ref, or that stages a project file from another project.
+ *
+ * Fails closed on a ref: a subject that starts with a full ref-shaped token
+ * is refused unless the board, read from the state worktree or straight from
+ * the state branch in git, has that ticket. An error while checking such a
+ * subject refuses too. A subject with no ref needs no board, and an error on
+ * one still lets the commit through.
  */
 import fs from 'node:fs';
-import {getStateBranch, ORIGIN} from '../git/git-constants.js';
+import {getStateBranch} from '../git/git-constants.js';
 import {getStateBranchRoot} from '../git/git-storage.js';
-import {execGitAllowFail} from '../git/git-utils.js';
-import {loadMergedEvents} from '../lib/board/board-log.js';
 import {isFail} from '../lib/model/result-types.js';
 import {
 	describeIdentityMismatch,
@@ -15,82 +18,10 @@ import {
 	STATE_IDENTITY_PATH,
 } from '../lib/project-setup/project-identity.js';
 import {resolveClosestEpiqProjectRoot} from '../lib/storage/paths.js';
-import {checkCommitRef} from '../lib/utils/commit-ref.js';
-
-// Every action that introduces a node. A ref names a node, so these are the
-// only payloads whose `id` can be behind one.
-const NODE_ACTIONS = new Set([
-	'init.workspace',
-	'add.workspace',
-	'add.board',
-	'add.swimlane',
-	'add.issue',
-	'add.field',
-]);
+import {refToken} from '../lib/utils/commit-ref.js';
+import {checkCommitMsg} from '../lib/utils/commit-ref-board.js';
 
 const allow = (): never => process.exit(0);
-
-// `root` is where the events were looked for, when that could be resolved.
-type BoardNodes = {ids: string[]; root: string | undefined};
-
-const collectNodeIds = (repoRoot: string): BoardNodes => {
-	const stateBranchRoot = getStateBranchRoot({repoRoot});
-	if (isFail(stateBranchRoot)) return {ids: [], root: undefined};
-
-	const root = stateBranchRoot.value;
-	const events = loadMergedEvents(root);
-	if (isFail(events)) return {ids: [], root};
-
-	const ids = events.value.flatMap(event => {
-		if (!NODE_ACTIONS.has(event.action)) return [];
-
-		// Every action in NODE_ACTIONS carries an `id`, but the payload union
-		// spans actions that do not, so the narrowing has to happen here.
-		const {id} = event.payload as {id?: unknown};
-
-		return typeof id === 'string' ? [id] : [];
-	});
-
-	return {ids, root};
-};
-
-// Local refs only: a commit hook must not wait on the network.
-const hasStateBranchRef = async (
-	repoRoot: string,
-	stateBranch: string,
-): Promise<boolean> => {
-	const refs = [
-		`refs/heads/${stateBranch}`,
-		`refs/remotes/${ORIGIN}/${stateBranch}`,
-	];
-	const result = await execGitAllowFail({
-		cwd: repoRoot,
-		args: ['for-each-ref', '--format=%(refname)', ...refs],
-	});
-	if (result.exitCode !== 0) return false;
-
-	return result.stdout.split('\n').some(line => refs.includes(line.trim()));
-};
-
-// An empty board passes every subject, a broken ref included. That stays
-// allowed, but not silent when the project has a board that should be there:
-// a missing state worktree otherwise switches the check off unnoticed.
-const warnIfBoardUnread = async (
-	repoRoot: string,
-	board: BoardNodes,
-): Promise<void> => {
-	if (board.ids.length > 0) return;
-
-	const stateBranch = getStateBranch(repoRoot);
-	if (isFail(stateBranch)) return;
-	if (!(await hasStateBranchRef(repoRoot, stateBranch.value))) return;
-
-	process.stderr.write(
-		`commit-msg: no board events found at ${
-			board.root ?? 'an unresolvable state worktree'
-		}; ref check skipped\n`,
-	);
-};
 
 // A staged project file whose id is not the state branch's. The branch's
 // identity comes from git, not from the staged file.
@@ -118,35 +49,43 @@ const refuseIdentityDrift = async (): Promise<void> => {
 	process.exit(1);
 };
 
+const readSubject = (): string | null => {
+	const messagePath = process.argv[2];
+	if (!messagePath || !fs.existsSync(messagePath)) return null;
+
+	return fs.readFileSync(messagePath, 'utf8').split('\n')[0] ?? '';
+};
+
+// Set once the subject is known to start with a ref: from then on an error
+// refuses the commit instead of allowing it.
+let refd: string | null = null;
+
 const main = async () => {
+	const subject = readSubject();
+	refd = subject === null ? null : refToken(subject);
+
 	await refuseIdentityDrift();
 
-	const messagePath = process.argv[2];
-	if (!messagePath || !fs.existsSync(messagePath)) allow();
-
-	const subject =
-		fs.readFileSync(messagePath as string, 'utf8').split('\n')[0] ?? '';
+	if (subject === null) return allow();
 
 	const repoRoot = resolveClosestEpiqProjectRoot(process.cwd());
-	if (isFail(repoRoot)) return allow();
+	const verdict = await checkCommitMsg({
+		subject,
+		repoRoot: isFail(repoRoot) ? null : repoRoot.value,
+	});
 
-	const board = collectNodeIds(repoRoot.value);
-	await warnIfBoardUnread(repoRoot.value, board);
-
-	const verdict = checkCommitRef(subject, board.ids);
-	if (verdict.ok) allow();
-
-	process.stderr.write(
-		`\nCommit refused: the subject starts with a broken ticket ref.\n\n${
-			verdict.ok ? '' : verdict.reason
-		}\n\nCommit without a ref, or fix it. --no-verify skips this check.\n\n`,
-	);
-	process.exit(1);
+	process.stderr.write(verdict.stderr);
+	process.exit(verdict.code);
 };
 
 try {
 	await main();
-} catch {
-	// Never let this hook be the reason a commit cannot be made.
-	allow();
+} catch (error) {
+	if (refd === null) allow();
+
+	const message = error instanceof Error ? error.message : String(error);
+	process.stderr.write(
+		`\nCommit refused: "${refd}" looks like a ticket ref, but checking it failed: ${message}\n\nCommit without a ref, or fix it. --no-verify skips this check.\n\n`,
+	);
+	process.exit(1);
 }
