@@ -120,6 +120,7 @@ Five places; a missed one fails quietly:
 - **A worktree before the first edit**, under `.claude/worktrees/<ref>-<slug>`. The repository root stays on `main`, and `main` never goes in a worktree.
 - **Every change goes through a pull request.** Never commit or merge to `main` locally.
 - **Link commits to tickets as the [epiq skill](.claude/skills/epiq/SKILL.md) says**, through squashes too. A commit subject says what is now true, in one line.
+- **Commit subject refs:** `REF subject` (no colon) is for a ticket on this repo's own board — the commit-msg hook checks it exists and refuses a ref that matches no ticket. `REF: subject` (with colon) is for a ticket on another board — it is not checked. Don't use the no-colon form for refs from other boards, because the hook will refuse the commit.
 - **Work the board through the epiq MCP tools**, and keep it current: a ticket moves to Ongoing when work starts; a merged ticket moves to Done and stays open until the release closes it; a follow-up folded into a ticket takes it back to Ongoing.
 - **Review findings get their own tickets**, tagged `from-review`, naming the PR.
 - **A bug fix comes with a test** that fails without the fix.
