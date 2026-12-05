@@ -1,7 +1,7 @@
 // The chart's parts: baseline, highlight, bars, needle and hint.
 // Presentational; the maths is in lib/scrubber.
 
-import {memo, useEffect, useRef, useState} from 'react';
+import {memo, useCallback, useEffect, useRef, useState} from 'react';
 import {GUI_THEME} from '../lib/gui-theme';
 import {
 	barGrowAnimation,
@@ -284,17 +284,19 @@ export const BucketHighlight = ({
 // first frame after the commit, which under CPU load lands hundreds of ms late,
 // and a timer would strip the sweep's tail before its delay ran out, so those
 // bars popped in at full height without ever growing.
-const useBarEntrance = (): [
-	boolean,
-	(index: number) => (node: HTMLDivElement | null) => void,
-] => {
+const useBarEntrance = (): [boolean, (node: HTMLDivElement) => () => void] => {
 	const [fresh, setFresh] = useState(true);
-	const nodes = useRef(new Map<number, HTMLDivElement>());
+	const nodes = useRef(new Set<HTMLDivElement>());
 
-	const register = (index: number) => (node: HTMLDivElement | null) => {
-		if (node) nodes.current.set(index, node);
-		else nodes.current.delete(index);
-	};
+	// One ref for every bar, stable across renders, so React attaches it once
+	// per bar at mount and runs its cleanup once at unmount, instead of
+	// detaching and reattaching every bar each time the bars re-render.
+	const register = useCallback((node: HTMLDivElement) => {
+		nodes.current.add(node);
+		return () => {
+			nodes.current.delete(node);
+		};
+	}, []);
 
 	useEffect(() => {
 		let live = true;
@@ -358,7 +360,7 @@ const VolumeBarsImpl = ({
 			{bars.map(({index, intensity}) => (
 				<div
 					key={index}
-					ref={register(index)}
+					ref={register}
 					data-testid={testId}
 					style={{
 						position: 'absolute',
@@ -417,7 +419,7 @@ const StackedVolumeBarsImpl = ({
 				return (
 					<div
 						key={index}
-						ref={register(index)}
+						ref={register}
 						data-testid="line-bar"
 						data-share={share.toFixed(3)}
 						style={{
