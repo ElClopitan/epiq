@@ -7,6 +7,13 @@
 # The script fails open on anything it cannot determine, so a missing board or
 # an unreadable log never blocks a commit.
 
+# Fork-only: git may run this directly (core.hooksPath .husky) and skip husky's
+# init.sh, so put node on PATH here, as .husky/pre-push does.
+if ! command -v npx >/dev/null 2>&1 && [ -x "$HOME/.local/node/bin/npx" ]; then
+	PATH="$HOME/.local/node/bin:$PATH"
+	export PATH
+fi
+
 # Without npm install, npx would fetch tsx from the network.
 [ -d node_modules ] || exit 0
 
