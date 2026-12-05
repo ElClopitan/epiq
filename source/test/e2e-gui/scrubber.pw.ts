@@ -1,5 +1,5 @@
 import {expect, test} from './fixtures.js';
-import {GROWING, landedAfter} from './landed.js';
+import {GROWING, landedAfter, BARS} from './landed.js';
 
 const SCOPES = ['Week', 'Month', 'Year', 'All'];
 
@@ -42,10 +42,7 @@ test('a scope change animates each bar exactly once', async ({
 		await page.getByRole('button', {name: scope, exact: true}).click();
 
 		const landed = await page.waitForFunction<{bars: number}>(
-			landedAfter(
-				before,
-				`{bars: document.querySelectorAll('${GROWING}').length}`,
-			),
+			landedAfter(before, BARS),
 			null,
 			{polling: 'raf'},
 		);
