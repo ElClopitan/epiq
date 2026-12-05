@@ -28,7 +28,9 @@
 # clean tree: the gate refuses when a pushed sha is not HEAD, or when tracked
 # files have uncommitted changes. Only a hand run includes the working tree.
 # A real push also refuses untracked code and JSON files, because tsc and
-# vitest read them.
+# vitest read them. File lists are split on whitespace: a path with a space
+# splits into pieces that then fail prettier. That fails closed, and the repo
+# has no such paths.
 
 set -u
 # File lists and the --exclude globs below are split on purpose; never expand
@@ -63,18 +65,6 @@ main_ref() {
 	return 1
 }
 
-# Prints the base to diff a pushed sha against, or fails.
-base_of() {
-	sha=$1
-	remote_sha=$2
-	if [ "$remote_sha" != "$zero" ] && git cat-file -e "$remote_sha^{commit}" 2>/dev/null; then
-		echo "$remote_sha"
-		return 0
-	fi
-	main=$(main_ref) || return 1
-	git merge-base "$sha" "$main"
-}
-
 no_base=0
 pushed=0
 while read -r local_ref local_sha remote_ref remote_sha; do
@@ -86,11 +76,19 @@ while read -r local_ref local_sha remote_ref remote_sha; do
 		echo "pre-push-fast: pushing $(git rev-parse --short "$local_sha") but HEAD is $(git rev-parse --short HEAD); check it out first (the gate tests the working tree)" >&2
 		exit 1
 	fi
-	if base=$(base_of "$local_sha" "$remote_sha"); then
-		git diff --name-only --diff-filter=ACMR "$base" "$local_sha" >>"$changed"
+	# The base to diff against: the remote's sha, else the merge-base with main.
+	if [ "$remote_sha" != "$zero" ] && git cat-file -e "$remote_sha^{commit}" 2>/dev/null; then
+		base=$remote_sha
+		how='remote sha'
+	elif main=$(main_ref) && base=$(git merge-base "$local_sha" "$main"); then
+		how="merge-base with $main"
 	else
+		echo "pre-push-fast: $local_ref has no base"
 		no_base=1
+		continue
 	fi
+	echo "pre-push-fast: $local_ref base $(git rev-parse --short "$base") ($how)"
+	git -c core.quotePath=false diff --name-only --diff-filter=ACMR "$base" "$local_sha" >>"$changed"
 done
 
 if [ $pushed -eq 1 ] && ! git diff --quiet HEAD --; then
@@ -112,8 +110,8 @@ fi
 if [ $pushed -eq 0 ]; then
 	# A hand run, or a push of deletions only: check HEAD and the working tree.
 	if main=$(main_ref) && base=$(git merge-base HEAD "$main"); then
-		git diff --name-only --diff-filter=ACMR "$base" >>"$changed"
-		git ls-files --others --exclude-standard -- ':(exclude).claude/settings.local.json' >>"$changed"
+		git -c core.quotePath=false diff --name-only --diff-filter=ACMR "$base" >>"$changed"
+		git -c core.quotePath=false ls-files --others --exclude-standard -- ':(exclude).claude/settings.local.json' >>"$changed"
 		echo "pre-push-fast: base $(git rev-parse --short "$base") ($main merge-base)"
 	else
 		no_base=1
@@ -176,6 +174,11 @@ for name in prettier lint typecheck test; do
 	cat "$log_dir/$name.log"
 	[ "$(cat "$log_dir/$name.rc")" -eq 0 ] || failed=1
 done
+
+# --passWithNoTests keeps that a pass, but say so: nothing tested the change.
+if grep -q 'No test files found' "$log_dir/test.log"; then
+	echo "pre-push-fast: no unit test imports the changed files; only prettier/eslint/tsc checked them"
+fi
 
 if [ $failed -ne 0 ]; then
 	echo "${RED}Fast pre-push checks failed.${NC}"
