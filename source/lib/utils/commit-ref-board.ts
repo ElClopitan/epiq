@@ -222,8 +222,7 @@ export const checkCommitMsg = async ({
 
 		// A refusal from the worktree is checked against git too: the worktree
 		// may be behind the branch.
-		const fromWorktree =
-			ids.length > 0 ? checkCommitRef(subject, ids) : null;
+		const fromWorktree = ids.length > 0 ? checkCommitRef(subject, ids) : null;
 		if (fromWorktree?.ok) return {code: 0, stderr: ''};
 
 		const fromGit = await readers.fromGit(repoRoot);

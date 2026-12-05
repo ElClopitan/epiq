@@ -6,10 +6,7 @@ import {describe, expect, it} from 'vitest';
 import {withoutRepositoryOverrides} from '../git/git-utils.js';
 import {isFail} from '../lib/model/result-types.js';
 import {initProject} from '../lib/project-setup/init-project.js';
-import {
-	BoardReaders,
-	checkCommitMsg,
-} from '../lib/utils/commit-ref-board.js';
+import {BoardReaders, checkCommitMsg} from '../lib/utils/commit-ref-board.js';
 import {
 	cloneRepo,
 	commitFile,
@@ -258,6 +255,19 @@ describe('checkCommitMsg', () => {
 	it('allows a subject with no ref without reading any board', async () => {
 		const verdict = await checkCommitMsg({
 			subject: 'Fix the build',
+			repoRoot: '/nowhere',
+			readers: throwing,
+		});
+
+		expect(verdict).toEqual({code: 0, stderr: ''});
+	});
+
+	// The token is "ZZZZZZZ:", which is not a ref. This fork's agents write
+	// `REF: subject` with refs from another project's board, which this repo's
+	// board would refuse, so checking them is left to a separate decision.
+	it('does not treat a ref followed by a colon as a ref', async () => {
+		const verdict = await checkCommitMsg({
+			subject: 'ZZZZZZZ: test',
 			repoRoot: '/nowhere',
 			readers: throwing,
 		});
