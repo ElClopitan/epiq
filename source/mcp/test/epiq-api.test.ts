@@ -1381,6 +1381,81 @@ describe('mcp tools', () => {
 					[fixtureId('rank-b'), 2],
 				]);
 			});
+			// A ticket in a lane that vanished from nodes, and one in a lane whose
+			// board vanished: both sort after the tickets in lanes the state knows.
+			it('sorts tickets in missing lanes after the known ones', async () => {
+				nodes['orphan-board'] = {
+					id: 'orphan-board',
+					title: 'Orphan board',
+					context: 'BOARD' as const,
+					parentNodeId: 'workspace-1',
+					readonly: false,
+					isDeleted: false,
+					rank: 'f0',
+				};
+				nodes[fixtureId('orphan-1')] = ticket('orphan-1', 'orphan-lane', 'a0');
+				nodes[fixtureId('orphan-2')] = ticket('orphan-2', 'orphan-lane', 'b0');
+
+				try {
+					const result = await tools.listIssues({
+						repoRoot: '/repo',
+						brief: true,
+					});
+
+					expect(isFail(result)).toBe(false);
+					if (isFail(result)) return;
+
+					const refs = result.value.map(issue => issue.id);
+					expect(refs).toContain(fixtureId('orphan-1'));
+					expect(refs).toContain(fixtureId('orphan-2'));
+
+					// Both orphans come after the board-rank tickets.
+					const rankE = refs.indexOf(fixtureId('rank-e'));
+					const orphan1 = refs.indexOf(fixtureId('orphan-1'));
+					const orphan2 = refs.indexOf(fixtureId('orphan-2'));
+					expect(orphan1).toBeGreaterThan(rankE);
+					expect(orphan2).toBeGreaterThan(rankE);
+				} finally {
+					delete nodes['orphan-board'];
+					delete nodes[fixtureId('orphan-1')];
+					delete nodes[fixtureId('orphan-2')];
+				}
+			});
+
+			// A board ranked before board-rank has its tickets listed first.
+			it('lists tickets of a higher-ranked board first', async () => {
+				nodes['board-first'] = {
+					id: 'board-first',
+					title: 'First board',
+					context: 'BOARD' as const,
+					parentNodeId: 'workspace-1',
+					readonly: false,
+					isDeleted: false,
+					rank: 'a0',
+				};
+				nodes['lane-first'] = lane('lane-first', 'a0');
+				nodes['lane-first'].parentNodeId = 'board-first';
+				nodes[fixtureId('first-1')] = ticket('first-1', 'lane-first', 'a0');
+
+				try {
+					const result = await tools.listIssues({
+						repoRoot: '/repo',
+						brief: true,
+					});
+
+					expect(isFail(result)).toBe(false);
+					if (isFail(result)) return;
+
+					const refs = result.value.map(issue => issue.id);
+					const first1 = refs.indexOf(fixtureId('first-1'));
+					const rankC = refs.indexOf(fixtureId('rank-c'));
+					expect(first1).toBeLessThan(rankC);
+				} finally {
+					delete nodes['board-first'];
+					delete nodes['lane-first'];
+					delete nodes[fixtureId('first-1')];
+				}
+			});
 		});
 	});
 

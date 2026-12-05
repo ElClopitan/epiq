@@ -211,8 +211,8 @@ export async function listIssues(
 	const nodes = stateResult.value.nodes;
 	const query = input.query?.trim().toLowerCase();
 
-	const tickets = nodesOf('TICKET')
-		.filter(n => !n.isDeleted)
+	const live = nodesOf('TICKET').filter(n => !n.isDeleted);
+	const tickets = live
 		.filter(n => input.includeClosed || n.parentNodeId !== CLOSED_SWIMLANE_ID)
 		.filter(n => {
 			if (!input.boardId) return true;
@@ -240,7 +240,7 @@ export async function listIssues(
 
 	// Counted over the whole lane, not the narrowed list, so a position means
 	// the same slot whatever filter found the ticket.
-	const positionOf = lanePositions(nodesOf('TICKET').filter(n => !n.isDeleted));
+	const positionOf = lanePositions(live);
 
 	const swimlaneTitle = (n: Ticket) =>
 		sanitizeInlineText(
@@ -314,7 +314,7 @@ const byLaneOrder =
 		return (
 			byRankOrMissing(boardOf(leftLane), boardOf(rightLane)) ||
 			byRankOrMissing(leftLane, rightLane) ||
-			// Two lanes the state lacks: any fixed order keeps the sort total.
+			// Lanes the state lacks, or two lanes with equal ranks: compare ids so the sort stays total.
 			((left.parentNodeId ?? '') < (right.parentNodeId ?? '') ? -1 : 1)
 		);
 	};
