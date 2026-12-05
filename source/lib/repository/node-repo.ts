@@ -26,11 +26,13 @@ import {
 	succeeded,
 } from '../model/result-types.js';
 import {
+	entryIdsOfIssue,
 	getState,
 	patchState,
 	setStateEntry,
 	updateState,
 } from '../state/state.js';
+import {groupChildrenByParent} from './children.js';
 import {getOrderedChildren} from './rank.js';
 
 /**
@@ -212,9 +214,10 @@ export const nodeRepo = {
 	},
 
 	getCommentsByIssue(issueId: string): CommentState[] {
-		return Object.values(getState().comments ?? {}).filter(
-			comment => comment.issue === issueId && !comment.deleted,
-		);
+		const comments = getState().comments ?? {};
+		return entryIdsOfIssue('comments', issueId)
+			.map(id => comments[id]!)
+			.filter(comment => comment.issue === issueId && !comment.deleted);
 	},
 
 	// Every issue's comments, in one pass over them.
@@ -239,16 +242,10 @@ export const nodeRepo = {
 		if (!issue) return failed('Unable to create attachment, missing issue');
 		if (!isTicketNode(issue)) return failed('Can only attach to issues');
 
-		const result = updateState(s => ({
-			...s,
-			attachments: {
-				...(s.attachments ?? {}),
-				[attachment.id]: {
-					...attachment,
-					deleted: false,
-				},
-			},
-		}));
+		const result = setStateEntry('attachments', attachment.id, {
+			...attachment,
+			deleted: false,
+		});
 
 		if (isFail(result)) return failed('Unable to create attachment');
 
@@ -269,13 +266,11 @@ export const nodeRepo = {
 			deleted: true,
 		};
 
-		const result = updateState(s => ({
-			...s,
-			attachments: {
-				...(s.attachments ?? {}),
-				[attachmentId]: updatedAttachment,
-			},
-		}));
+		const result = setStateEntry(
+			'attachments',
+			attachmentId,
+			updatedAttachment,
+		);
 
 		if (isFail(result)) return failed('Unable to delete attachment');
 
@@ -287,9 +282,12 @@ export const nodeRepo = {
 	},
 
 	getAttachmentsByIssue(issueId: string): AttachmentState[] {
-		return Object.values(getState().attachments ?? {}).filter(
-			attachment => attachment.issue === issueId && !attachment.deleted,
-		);
+		const attachments = getState().attachments ?? {};
+		return entryIdsOfIssue('attachments', issueId)
+			.map(id => attachments[id]!)
+			.filter(
+				attachment => attachment.issue === issueId && !attachment.deleted,
+			);
 	},
 
 	// The same one pass, for the same reason.
@@ -420,22 +418,21 @@ export const nodeRepo = {
 		const readonlyFail = failIfReadonly(node, 'delete');
 		if (readonlyFail) return readonlyFail;
 
-		const idsToDelete = new Set<string>();
+		// One pass: inside a replay batch, each child lookup would scan every node.
+		const children = groupChildrenByParent(nodes, []);
 
-		const collectDescendants = (id: string) => {
-			const current = nodes[id];
-			if (!current || idsToDelete.has(id)) return;
+		const idsToDelete = new Set<string>();
+		const pending = [nodeId];
+
+		while (pending.length > 0) {
+			const id = pending.pop()!;
+			if (!nodes[id] || idsToDelete.has(id)) continue;
 
 			idsToDelete.add(id);
+			for (const child of children[id] ?? []) pending.push(child.id);
+		}
 
-			for (const child of getOrderedChildren(current.id)) {
-				collectDescendants(child.id);
-			}
-		};
-
-		collectDescendants(nodeId);
-
-		const nextNodes = {...structuredClone(nodes)};
+		const nextNodes = {...nodes};
 
 		for (const id of idsToDelete) {
 			if (!nextNodes[id]) return failed('Unable to locate node to delete');

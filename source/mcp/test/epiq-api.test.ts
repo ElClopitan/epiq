@@ -13,6 +13,7 @@ import {
 import {NavNode} from '../../lib/model/navigation-node.model.js';
 import {AnyContext} from '../../lib/model/context.model.js';
 import {nodeRef} from '../../lib/utils/node-ref.js';
+import {emptyHistory} from '../../lib/board/node-history.js';
 
 // Fixture ids must be real ULIDs; the label is transliterated into Crockford
 // base32 so it stays readable.
@@ -154,10 +155,6 @@ vi.mock('../../lib/board/board-boot.js', () => ({
 	bootStateFromEventLog: vi.fn(() => succeeded('booted', null)),
 }));
 
-vi.mock('../../lib/board/log-utils.js', () => ({
-	resolveReopenParentFromLog: vi.fn(() => 'swimlane-1'),
-}));
-
 vi.mock('../../lib/config/user-config.js', () => ({
 	loadSettingsFromConfig: vi.fn(
 		() =>
@@ -247,6 +244,8 @@ const nodes: Record<string, Partial<NavNode<AnyContext>>> = {
 		isDeleted: false,
 		rank: 'z0',
 		props: {description: '', tags: [], assignees: []},
+		// Closed from swimlane-1, which a reopen returns it to.
+		history: {...emptyHistory(), reopenParent: 'swimlane-1'},
 	},
 	'board-2': {
 		id: 'board-2',
@@ -392,11 +391,39 @@ vi.mock('../../lib/state/state.js', async importOriginal => {
 				tags: tagRegistry,
 				contributors: contributorRegistry,
 				eventLog: stateEventLog,
+				// Who wrote that log, as the board folds it.
+				authors: Object.fromEntries(
+					(stateEventLog as {userId?: string}[])
+						.flatMap(event => (event.userId ? [event.userId] : []))
+						.map(id => [id, {id}]),
+				),
+				// The store the comment above made.
+				comments: {
+					'comment-1': {
+						id: 'comment-1',
+						issue: fixtureId('issue-1'),
+						md: 'A comment',
+						authorId: 'user-1',
+						deleted: false,
+					},
+				},
+				attachments: {},
 				syncStatus: {
 					status: 'synced',
 					msg: 'Synced',
 				},
 			}),
+		// The indexes, over the fixture's nodes.
+		nodesOf: (context: string) =>
+			Object.values(nodes).filter(node => node.context === context),
+		nodeIdsOf: (context: string) =>
+			new Set(
+				Object.values(nodes)
+					.filter(node => node.context === context)
+					.map(node => node.id),
+			),
+		nodeIdsWithRef: (ref: string) =>
+			Object.keys(nodes).filter(id => nodeRef(id) === ref),
 		getRenderedChildren: (id: string) =>
 			Object.values(nodes).filter(
 				node => !node.isDeleted && node.parentNodeId === id,
@@ -505,11 +532,10 @@ describe('mcp tools', () => {
 		}
 	});
 
-	it('does not pull from remote when listing boards, swimlanes, issues, or state (#80)', async () => {
+	it('does not pull from remote when listing boards, swimlanes or issues (#80)', async () => {
 		await tools.listBoards({repoRoot: '/repo'});
 		await tools.listSwimlanes({repoRoot: '/repo'});
 		await tools.listIssues({repoRoot: '/repo', includeClosed: false});
-		await tools.getEpiqState({repoRoot: '/repo'});
 
 		const pullCalls = vi
 			.mocked(gitUtilsModule.execGit)
@@ -1628,18 +1654,6 @@ describe('mcp tools', () => {
 		}
 	});
 
-	it('gets full Epiq state', async () => {
-		const result = await tools.getEpiqState({repoRoot: '/repo'});
-
-		expect(isFail(result)).toBe(false);
-		if (!isFail(result)) {
-			expect(result.value.root).toBe('/repo');
-			expect(result.value.stateBranchRoot).toBe('/state');
-			expect(result.value.rootNodeId).toBe('workspace-1');
-			expect(result.value.nodes).toBe(nodes);
-		}
-	});
-
 	it('gets GUI state without re-booting (pulling/re-materializing live) while time-travel is active', async () => {
 		vi.mocked(timeTravelModule.getTimeTravelStatus).mockReturnValueOnce({
 			mode: 'scrub',
@@ -2057,32 +2071,18 @@ describe('mcp tools', () => {
 	});
 
 	describe('restoreContributor', () => {
-		const asTombstoned = () => {
+		// Removed, keeping the name its create gave it, as the board folds it.
+		const asTombstoned = (createdName?: string) => {
 			contributorRegistry['contributor-1'] = {
 				id: 'contributor-1',
 				name: REMOVED_CONTRIBUTOR_NAME,
 				tombstoned: true,
+				...(createdName ? {createdName} : {}),
 			};
 		};
 
-		const logWithCreate = (name: string) =>
-			(
-				eventLoadModule.loadMergedEvents as ReturnType<typeof vi.fn>
-			).mockReturnValue(
-				succeeded('loaded', [
-					{
-						id: 'create-1',
-						userId: 'someone-else',
-						userName: 'Someone Else',
-						action: 'create.contributor',
-						payload: {id: 'contributor-1', name},
-					},
-				]),
-			);
-
 		it('puts back the name the contributor was created under', async () => {
-			asTombstoned();
-			logWithCreate('Temp Tester');
+			asTombstoned('Temp Tester');
 
 			const result = await tools.restoreContributor({
 				repoRoot: '/repo',
@@ -2111,8 +2111,6 @@ describe('mcp tools', () => {
 		});
 
 		it('refuses a contributor who is not tombstoned', async () => {
-			logWithCreate('Alice');
-
 			const result = await tools.restoreContributor({
 				repoRoot: '/repo',
 				contributorId: 'contributor-1',
@@ -2128,9 +2126,6 @@ describe('mcp tools', () => {
 
 		it('refuses when the log has no create.contributor to read', async () => {
 			asTombstoned();
-			(
-				eventLoadModule.loadMergedEvents as ReturnType<typeof vi.fn>
-			).mockReturnValue(succeeded('loaded', []));
 
 			const result = await tools.restoreContributor({
 				repoRoot: '/repo',

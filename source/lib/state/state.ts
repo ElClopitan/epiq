@@ -1,4 +1,12 @@
 import {emptyRepoRegistry} from '../board/board-repos.js';
+import {
+	entryIdsOfIssueIn,
+	heldIndexDisagreements,
+	type IssueKeyed,
+	nodeIdsOfKind,
+	nodeIdsWithRefIn,
+	noteEntry,
+} from './state-indexes.js';
 import {useSyncExternalStore} from 'react';
 import {contextActions} from '../actions/action-map.js';
 import {DefaultActions} from '../actions/default/default-actions.js';
@@ -13,20 +21,23 @@ import {failed, isFail, Result, succeeded} from '../model/result-types.js';
 import {resolveClosestEpiqProjectRoot} from '../storage/paths.js';
 import {
 	groupChildrenByParent,
-	groupChildrenOfSome,
+	regroupChildren,
 } from '../repository/children.js';
 import {buildBreadCrumb} from '../utils/nav-tree.js';
 import {buildActionIndex} from './action-helper.js';
 import {emailsOf} from '../model/email-link.js';
 import {setClaimedEmailsReader} from './email-claims.state.js';
 
-type DerivedKeys =
-	| 'availableActions'
-	| 'actionIndex'
-	| 'availableHints'
-	| 'breadCrumb'
-	| 'contextNode'
-	| 'selectedNode';
+const DERIVED = [
+	'availableActions',
+	'actionIndex',
+	'availableHints',
+	'breadCrumb',
+	'contextNode',
+	'selectedNode',
+] as const;
+type DerivedKeys = (typeof DERIVED)[number];
+const DERIVED_KEYS: ReadonlySet<string> = new Set(DERIVED);
 export type BaseState = Omit<AppState, DerivedKeys>;
 
 // -----------------------------
@@ -124,6 +135,7 @@ setClaimedEmailsReader(contributor =>
 
 export function initWorkspaceState(workspace: Workspace) {
 	_initialWorkspace = workspace;
+	generation++;
 	const repoRootResult = resolveClosestEpiqProjectRoot(process.cwd());
 
 	let hasProjectDefinition = false;
@@ -161,12 +173,15 @@ export function initWorkspaceState(workspace: Workspace) {
 		hasInitializingEvents: false,
 		comments: {},
 		attachments: {},
+		actorsById: {},
+		authors: {},
 	};
 
 	const deriveResult = derive(base);
 	if (isFail(deriveResult)) return deriveResult;
 
 	_appState = deriveResult.value;
+	buildIndexesForChecks();
 	emit();
 
 	return succeeded('State initialized', null);
@@ -191,6 +206,7 @@ export function updateState(cb: (old: AppState) => BaseState): Result<string> {
 		deferredBase = nextBase;
 		// Readers inside the batch see every base field, but no derived ones.
 		_appState = {...prev, ...nextBase};
+		buildIndexesForChecks();
 		return succeeded('State updated', null);
 	}
 
@@ -199,6 +215,7 @@ export function updateState(cb: (old: AppState) => BaseState): Result<string> {
 		return failed(deriveResult.message ?? 'Unable to update state');
 	}
 	_appState = deriveResult.value;
+	buildIndexesForChecks();
 	emit();
 	return succeeded('State updated', null);
 }
@@ -211,6 +228,7 @@ export function withDeferredDerive<T>(fn: () => T): Result<T> {
 	deferring = true;
 	deferredBase = null;
 	dirtyParents = new Set();
+	dirtyNodes.clear();
 
 	// Returns null when the batch wrote nothing, as on a boot before the workspace
 	// exists.
@@ -228,6 +246,7 @@ export function withDeferredDerive<T>(fn: () => T): Result<T> {
 		}
 
 		_appState = deriveResult.value;
+		buildIndexesForChecks();
 		emit();
 
 		return succeeded('State updated', null);
@@ -265,6 +284,55 @@ type StateMapKey = {
 }[keyof BaseState];
 
 /**
+ * Ids of every node of `context`, deleted ones included, in the node map's
+ * order. The index's own set: it changes with the next write, so copy it to keep it.
+ */
+export const nodeIdsOf = (context: AnyContext): ReadonlySet<string> =>
+	nodeIdsOfKind(getState().nodes, context);
+
+/** Ids of every node whose full ref is `ref`, in the node map's order. */
+export const nodeIdsWithRef = (ref: string): readonly string[] =>
+	nodeIdsWithRefIn(getState().nodes, ref);
+
+/** Every node of `context`, deleted ones included. */
+export const nodesOf = <C extends AnyContext>(context: C): NavNode<C>[] => {
+	const {nodes} = getState();
+	return [...nodeIdsOf(context)].map(id => nodes[id] as NavNode<C>);
+};
+
+/** Ids of every comment or attachment of `issueId`, deleted ones included, in the map's order. */
+export const entryIdsOfIssue = (
+	key: IssueKeyed,
+	issueId: string,
+): readonly string[] =>
+	entryIdsOfIssueIn(
+		key,
+		(getState()[key] ?? {}) as Record<string, {issue: string}>,
+		issueId,
+	);
+
+// Under test, every index is built as soon as the state changes, so a write
+// that goes around `setStateEntry` later leaves one stale for the check.
+const CHECK_INDEXES = process.env['EPIQ_CHECK_INDEXES'] === '1';
+function buildIndexesForChecks(): void {
+	if (!CHECK_INDEXES || !_appState) return;
+	nodeIdsOfKind(_appState.nodes, 'WORKSPACE');
+	nodeIdsWithRefIn(_appState.nodes, '');
+	entryIdsOfIssueIn('comments', _appState.comments ?? {}, '');
+	entryIdsOfIssueIn('attachments', _appState.attachments ?? {}, '');
+}
+
+/** Where an index beside the state disagrees with it: for tests, which expect none. */
+export const indexDisagreements = (): string[] =>
+	_appState
+		? heldIndexDisagreements({
+				nodes: _appState.nodes,
+				comments: _appState.comments ?? {},
+				attachments: _appState.attachments ?? {},
+		  })
+		: [];
+
+/**
  * Writes one entry of a keyed collection. In place inside a replay batch: nothing
  * reads derived state mid-batch, and a copy per write is quadratic. Copied outside one.
  */
@@ -274,13 +342,11 @@ export function setStateEntry<K extends StateMapKey>(
 	value: NonNullable<BaseState[K]>[string],
 ): Result<string> {
 	if (!deferring) {
-		return updateState(
-			old =>
-				({
-					...old,
-					[key]: {...((old[key] ?? {}) as object), [id]: value},
-				} as BaseState),
-		);
+		const from = (getState()[key] ?? {}) as Record<string, unknown>;
+		const to = {...from, [id]: value};
+		const result = updateState(old => ({...old, [key]: to} as BaseState));
+		if (!isFail(result)) noteEntry(key, from, to, id, from[id], value);
+		return result;
 	}
 
 	const prev = getState();
@@ -291,15 +357,23 @@ export function setStateEntry<K extends StateMapKey>(
 		const after = value as NavNode<AnyContext>;
 		if (before?.parentNodeId) dirtyParents?.add(before.parentNodeId);
 		if (after.parentNodeId) dirtyParents?.add(after.parentNodeId);
+		dirtyNodes.add(id);
 	}
+	noteEntry(key, collection, collection, id, collection[id], value);
 
 	collection[id] = value;
+
+	// Already the batch's own map: copying the state per write is most of a replay.
+	if (deferredBase?.[key] === collection && prev[key] === collection) {
+		return succeeded('State updated', null);
+	}
 
 	// The batch still carries what it wrote, or the flush finds nothing to derive.
 	const nextBase = {...prev, [key]: collection} as BaseState;
 
 	deferredBase = nextBase;
 	_appState = {...prev, ...nextBase};
+	buildIndexesForChecks();
 
 	return succeeded('State updated', null);
 }
@@ -317,6 +391,8 @@ export const useAppState = () =>
 // Which parents a batch's in-place node writes touched, or null when only a
 // full rebuild is right.
 let dirtyParents: Set<string> | null = null;
+// And which nodes it wrote: the only ones that can have joined a parent.
+const dirtyNodes = new Set<string>();
 
 // The node map the current index was grouped from. A batch writes that map in
 // place, so it is the same object at the flush; anything else is a new one.
@@ -340,7 +416,7 @@ const buildChildIndex = (
 
 	if (incremental) {
 		index = {...previous};
-		const touched = groupChildrenOfSome(nodes, dirtyParents!);
+		const touched = regroupChildren(nodes, previous, dirtyParents!, dirtyNodes);
 
 		for (const parentId of dirtyParents!) {
 			const children = touched[parentId];
@@ -353,12 +429,51 @@ const buildChildIndex = (
 
 	indexedNodes = nodes;
 	dirtyParents = new Set();
+	dirtyNodes.clear();
 
 	return index;
 };
 
 export const getRenderedChildren = (id: string): NavNode<AnyContext>[] => {
 	return getState()?.renderedChildrenIndex[id] ?? [];
+};
+
+// Bumped whenever the state is replaced wholesale, so a record of what it was
+// built from can tell it no longer describes it.
+let generation = 0;
+export const stateGeneration = (): number => generation;
+
+const isPlainRecord = (value: unknown): value is Record<string, unknown> =>
+	value !== null &&
+	typeof value === 'object' &&
+	Object.getPrototypeOf(value) === Object.prototype;
+
+/**
+ * The base state, copied so a replay writing into the live one cannot reach
+ * it: keyed maps shallow, since a batch writes them in place but replaces
+ * their entries; the repo registry whole, since its handlers write into it.
+ * Lists are shared: every write replaces them.
+ */
+export const copyBaseState = (state: AppState): BaseState => {
+	const copy: Record<string, unknown> = {};
+
+	for (const [key, value] of Object.entries(state)) {
+		if (DERIVED_KEYS.has(key)) continue;
+		copy[key] =
+			key === 'repos'
+				? structuredClone(value)
+				: isPlainRecord(value)
+				? {...value}
+				: value;
+	}
+
+	return copy as BaseState;
+};
+
+/** Puts back a state `copyBaseState` took, copied again so it stays as taken. */
+export const restoreBaseState = (base: BaseState): Result<string> => {
+	generation++;
+	return updateState(() => copyBaseState(base as AppState));
 };
 
 export const resetState = (): Result<string> => {

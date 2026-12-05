@@ -1,5 +1,6 @@
-import {ulid} from 'ulid';
+import {ulid} from '../../lib/event/ulid.js';
 import {getStateBranchRoot} from '../../git/git-storage.js';
+import {nodeIdsWithRef, nodesOf} from '../../lib/state/state.js';
 import {createIssueEvents} from '../../lib/board/common-events.js';
 import {ulidTimeMs} from '../../lib/event/date-utils.js';
 import {bootStateFromEventLog} from '../../lib/board/board-boot.js';
@@ -10,9 +11,13 @@ import {
 	AppEvent,
 	MovePosition,
 } from '../../lib/board/board-events.model.js';
-import {resolveReopenParentFromLog} from '../../lib/board/log-utils.js';
 import {CLOSED_SWIMLANE_ID} from '../../lib/board/static-ids.js';
-import {isTicketNode, Ticket} from '../../lib/model/context.model.js';
+import {
+	AnyContext,
+	isTicketNode,
+	Ticket,
+} from '../../lib/model/context.model.js';
+import {NavNode} from '../../lib/model/navigation-node.model.js';
 import {identityOf} from '../../lib/model/identity.js';
 import {
 	failed,
@@ -35,8 +40,13 @@ import {
 	MAX_TITLE_LENGTH,
 	tooLong,
 } from '../../lib/utils/text.limits.js';
-import {laneEntryTime} from '../../lib/utils/lane-dwell.js';
-import {nodeRef, nodeRefMatches} from '../../lib/utils/node-ref.js';
+import {enteredLaneAt, loggedEvents} from '../../lib/board/node-history.js';
+import {
+	NODE_REF_LENGTH,
+	nodeRef,
+	nodeRefMatches,
+	normalizeRef,
+} from '../../lib/utils/node-ref.js';
 import {sanitizeInlineText} from '../../lib/utils/string.utils.js';
 import {
 	ApiBatchOutcome,
@@ -128,17 +138,23 @@ export const getIssue = async (input: GetIssueInput) => {
 	const query = input.idOrRef.trim();
 	if (!query) return failed('Provide an issue id or ref');
 
-	const tickets = Object.values(stateResult.value.nodes)
-		.filter(isTicketNode)
-		.filter(n => !n.isDeleted);
+	const {nodes} = stateResult.value;
+	const isLive = (node: NavNode<AnyContext> | undefined): node is Ticket =>
+		!!node && isTicketNode(node) && !node.isDeleted;
 
-	const exact = tickets.find(n => n.id === query);
+	const exact = nodes[query];
 
 	// `nodeRefMatches` is a substring match, so a short query can legitimately
-	// hit several tickets. Naming them beats guessing.
-	const matches = exact
+	// hit several tickets. Naming them beats guessing. A whole ref matches by
+	// equality, so it is looked up rather than scanned for.
+	const normalized = normalizeRef(query);
+	const matches = isLive(exact)
 		? [exact]
-		: tickets.filter(n => nodeRefMatches(n.id, query));
+		: normalized.length === NODE_REF_LENGTH
+		? nodeIdsWithRef(normalized)
+				.map(id => nodes[id])
+				.filter(isLive)
+		: nodesOf('TICKET').filter(n => isLive(n) && nodeRefMatches(n.id, query));
 
 	if (matches.length === 0) {
 		return failed(`No issue matches "${query}"`);
@@ -160,7 +176,7 @@ export const getIssue = async (input: GetIssueInput) => {
 		title: sanitizeInlineText(issue.title),
 		description: issue.props.description ?? '',
 		createdAt: ulidTimeMs(issue.id),
-		enteredLaneAt: laneEntryTime(issue.log ?? [], ulidTimeMs(issue.id)),
+		enteredLaneAt: enteredLaneAt(issue.history, ulidTimeMs(issue.id)),
 		parentNodeId: issue.parentNodeId!,
 		isClosed: issue.parentNodeId === CLOSED_SWIMLANE_ID,
 		boardIds: boardsEverOnOf(issue),
@@ -192,8 +208,7 @@ export async function listIssues(
 	const nodes = stateResult.value.nodes;
 	const query = input.query?.trim().toLowerCase();
 
-	const tickets = Object.values(nodes)
-		.filter(isTicketNode)
+	const tickets = nodesOf('TICKET')
 		.filter(n => !n.isDeleted)
 		.filter(n => input.includeClosed || n.parentNodeId !== CLOSED_SWIMLANE_ID)
 		.filter(n => {
@@ -253,7 +268,7 @@ export async function listIssues(
 					title: sanitizeInlineText(n.title),
 					description: n.props.description ?? '',
 					createdAt: ulidTimeMs(n.id),
-					enteredLaneAt: laneEntryTime(n.log ?? [], ulidTimeMs(n.id)),
+					enteredLaneAt: enteredLaneAt(n.history, ulidTimeMs(n.id)),
 					parentNodeId: n.parentNodeId!,
 					isClosed: n.parentNodeId === CLOSED_SWIMLANE_ID,
 					boardIds: boardsEverOnOf(n),
@@ -480,7 +495,7 @@ export const reopenIssue = async (input: ToolInput & {issueId: string}) => {
 		return failed('Issue is not closed');
 	}
 
-	const previousParentId = resolveReopenParentFromLog(issue);
+	const previousParentId = issue.history?.reopenParent ?? null;
 
 	if (!previousParentId) {
 		return failed('Unable to resolve previous parent from issue history');
@@ -654,7 +669,7 @@ export const getIssueHistory = (
 
 	return succeeded(
 		'Read issue history',
-		(issue.log ?? []).map(event => ({
+		loggedEvents(issue.history, stateResult.value.eventLog).map(event => ({
 			id: event.id,
 			t: ulidTimeMs(event.id),
 			action: event.action,
