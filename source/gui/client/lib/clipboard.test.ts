@@ -5,6 +5,13 @@ import {copyToClipboard} from './clipboard';
 describe('copyToClipboard', () => {
 	beforeEach(() => {
 		vi.restoreAllMocks();
+		// Every test starts from the same configurable own property, so the
+		// delete below works whatever order the tests run in.
+		Object.defineProperty(navigator, 'clipboard', {
+			value: {writeText: vi.fn().mockResolvedValue(undefined)},
+			writable: true,
+			configurable: true,
+		});
 	});
 
 	it('uses navigator.clipboard when available', async () => {
@@ -22,7 +29,7 @@ describe('copyToClipboard', () => {
 	});
 
 	it('falls back to execCommand when navigator.clipboard is missing', async () => {
-		Reflect.deleteProperty(navigator, 'clipboard');
+		expect(Reflect.deleteProperty(navigator, 'clipboard')).toBe(true);
 
 		const execCommand = vi.fn().mockReturnValue(true);
 		document.execCommand = execCommand;
@@ -52,7 +59,7 @@ describe('copyToClipboard', () => {
 	});
 
 	it('returns false when both methods fail', async () => {
-		Reflect.deleteProperty(navigator, 'clipboard');
+		expect(Reflect.deleteProperty(navigator, 'clipboard')).toBe(true);
 
 		const execCommand = vi.fn().mockReturnValue(false);
 		document.execCommand = execCommand;

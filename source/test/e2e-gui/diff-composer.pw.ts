@@ -32,12 +32,6 @@ const openDiffAndSelectLine = async (
 	await expect(page.getByTestId('selection-composer')).toBeVisible();
 };
 
-// The first test walks a whole review (ticket, commit, composer, comment,
-// ticket from a snippet). On a loaded 6-core arm64 box at the gate's six
-// workers it took 28s of the default 30s, and the gate timed it out at the
-// snippet re-expand. The time limit is raised; the asserts stay the same.
-test.setTimeout(90_000);
-
 test.beforeEach(async ({page, appUrl}) => {
 	await page.goto(appUrl);
 	await expect(page.getByTestId('board-switcher')).toContainText('Default');
@@ -48,6 +42,11 @@ test('selecting lines opens one composer under them; write, then comment or file
 	pageErrors,
 	repoRoot,
 }, testInfo) => {
+	// This test walks a whole review (ticket, commit, composer, comment,
+	// ticket from a snippet). On a loaded 6-core arm64 box at the gate's six
+	// workers it took 28s of the default 30s, and the gate timed it out at the
+	// snippet re-expand. Its time limit is raised; the asserts stay the same.
+	test.setTimeout(90_000);
 	const stamp = Date.now();
 	await addTicket(page, `Composer ${stamp}`);
 	const ref = (
