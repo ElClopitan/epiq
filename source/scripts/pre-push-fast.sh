@@ -8,8 +8,10 @@
 #   - prettier --check and eslint --quiet on the changed .ts/.tsx files;
 #   - tsc --noEmit on the whole project (`npm run build`; about 30 s);
 #   - tsc --noEmit on the GUI client (`npm run build:gui:types`; about 15 s),
-#     when the push changes a file under source/gui/client/ (which the root
-#     tsconfig excludes) or has no base;
+#     when the push adds, changes or deletes a file the client build reads
+#     (source/gui/client/, which the root tsconfig excludes, the shared
+#     source/lib/ and source/version.ts, package.json, the lockfile or a root
+#     tsconfig), or has no base;
 #   - the unit tests related to the changed files (`vitest related`), which
 #     is every test that imports one of them, directly or not.
 #
@@ -52,6 +54,10 @@ log_dir=$(mktemp -d)
 trap 'rm -rf "$log_dir"' EXIT
 changed=$log_dir/changed.txt
 : >"$changed"
+# Every path the push touches, deletions and both sides of renames included:
+# a deleted file can break the files that import it.
+touched=$log_dir/touched.txt
+: >"$touched"
 
 # Core parsing, event folding and persistence: the code nearly every command
 # goes through, in files that finish in seconds. Only used when the push has
@@ -92,6 +98,7 @@ while read -r local_ref local_sha remote_ref remote_sha; do
 	fi
 	echo "pre-push-fast: $local_ref base $(git rev-parse --short "$base") ($how)"
 	git -c core.quotePath=false diff --name-only --diff-filter=ACMR "$base" "$local_sha" >>"$changed"
+	git -c core.quotePath=false diff --name-only --no-renames "$base" "$local_sha" >>"$touched"
 done
 
 if [ $pushed -eq 1 ] && ! git diff --quiet HEAD --; then
@@ -114,7 +121,8 @@ if [ $pushed -eq 0 ]; then
 	# A hand run, or a push of deletions only: check HEAD and the working tree.
 	if main=$(main_ref) && base=$(git merge-base HEAD "$main"); then
 		git -c core.quotePath=false diff --name-only --diff-filter=ACMR "$base" >>"$changed"
-		git -c core.quotePath=false ls-files --others --exclude-standard -- ':(exclude).claude/settings.local.json' >>"$changed"
+		git -c core.quotePath=false diff --name-only --no-renames "$base" >>"$touched"
+		git -c core.quotePath=false ls-files --others --exclude-standard -- ':(exclude).claude/settings.local.json' | tee -a "$touched" >>"$changed"
 		echo "pre-push-fast: base $(git rev-parse --short "$base") ($main merge-base)"
 	else
 		no_base=1
@@ -154,12 +162,15 @@ fi
 
 run typecheck npm run build &
 
-# The root tsconfig excludes source/gui; the client has its own tsconfig.
-# With no base the changed list is empty, so check the client anyway.
-if [ $no_base -eq 1 ] || grep -q '^source/gui/client/' "$changed"; then
+# The root tsconfig excludes source/gui; the client has its own tsconfig. It
+# also reads source/lib/, source/version.ts and the installed @types (`tsc
+# --listFilesOnly -p source/gui/client/tsconfig.json` lists them), so edits
+# there can break it too. With no base the lists are empty, so check anyway.
+gui_inputs='^(source/gui/client/|source/lib/|source/version\.ts$|package(-lock)?\.json$|tsconfig[^/]*\.json$)'
+if [ $no_base -eq 1 ] || grep -qE "$gui_inputs" "$touched"; then
 	run guitypes npm run build:gui:types &
 else
-	skip guitypes 'no changed GUI client files'
+	skip guitypes 'no changed files the GUI client build reads'
 fi
 
 vitest_exclude='--exclude source/test/e2e/** --exclude source/test/e2e-collab/** --exclude source/test/e2e-gui/**'
