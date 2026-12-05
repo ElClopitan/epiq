@@ -3,7 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import {startGuiServer} from '../../gui/api/api-server.js';
 import {isFail} from '../../lib/model/result-types.js';
-import {seedProject} from './seed-tui.js';
+import {removeSeedDirs, seedProject} from './seed-tui.js';
 import {HANDOFF_PATH, type Handoff} from './handoff.js';
 
 // Its own `tsx` process rather than Playwright's global setup: seeding drives
@@ -35,18 +35,35 @@ const serve = async (repoRoot: string): Promise<string> => {
 	return `http://127.0.0.1:${address.port}`;
 };
 
+const tempDirs: string[] = [];
+let ready = false;
+
+// Installed before seeding starts: a runner can stop this process at any
+// point, and a stop mid-seed must remove what seeding has made so far too.
+const shutdown = () => {
+	for (const server of servers) server.close();
+	fs.rmSync(HANDOFF_PATH, {force: true});
+	// The seeded repo and its global dir: nothing else removes them.
+	removeSeedDirs();
+	for (const dir of tempDirs) fs.rmSync(dir, {recursive: true, force: true});
+	process.exit(ready ? 0 : 1);
+};
+
+process.on('SIGTERM', shutdown);
+process.on('SIGINT', shutdown);
+
 // Started by global-setup.ts with a stdin pipe that is never written to. It
 // closes when that process exits, however it exits, so a server whose runner
 // is gone shuts down instead of living on under init.
-let onParentGone = () => process.exit(1);
 if (process.env['EPIQ_GUI_E2E_EXIT_ON_STDIN_CLOSE']) {
-	process.stdin.on('close', () => onParentGone());
+	process.stdin.on('close', shutdown);
 	process.stdin.resume();
 }
 
 const main = async () => {
 	const repoRoot = await seedProject();
 	const bareRepoRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'epiq-gui-bare-'));
+	tempDirs.push(bareRepoRoot);
 
 	const handoff: Handoff = {
 		baseUrl: await serve(repoRoot),
@@ -61,20 +78,10 @@ const main = async () => {
 	await fetch(`${handoff.baseUrl}/api/state`);
 
 	fs.writeFileSync(HANDOFF_PATH, JSON.stringify(handoff));
-
-	const shutdown = () => {
-		for (const server of servers) server.close();
-		fs.rmSync(HANDOFF_PATH, {force: true});
-		fs.rmSync(repoRoot, {recursive: true, force: true});
-		fs.rmSync(bareRepoRoot, {recursive: true, force: true});
-		// `seedProject` made it, so nothing else removes it.
-		fs.rmSync(handoff.globalDir, {recursive: true, force: true});
-		process.exit(0);
-	};
-
-	process.on('SIGTERM', shutdown);
-	process.on('SIGINT', shutdown);
-	onParentGone = shutdown;
+	ready = true;
 };
 
-void main();
+main().catch((error: unknown) => {
+	console.error(error);
+	shutdown();
+});

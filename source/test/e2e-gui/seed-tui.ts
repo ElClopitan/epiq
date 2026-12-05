@@ -19,13 +19,24 @@ export type SeedTui = {
 	destroy: () => void;
 };
 
+// What every seed so far has left behind, so a process that stops at any
+// point, even mid-seed, can remove it.
+const leftovers: Array<() => void> = [];
+
+// Stops any seed TUI still running and removes the temp dirs seeds made.
+export const removeSeedDirs = () => {
+	for (const remove of leftovers.splice(0)) remove();
+};
+
 export const startSeedTui = (): SeedTui => {
 	const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'epiq-gui-e2e-'));
+	leftovers.push(() => fs.rmSync(cwd, {recursive: true, force: true}));
 	// Outside the repo, or the global dir itself becomes an uncommitted change
 	// and `:init` refuses. HOME is left alone: git still needs ~/.gitconfig.
 	const globalDir = fs.mkdtempSync(
 		path.join(os.tmpdir(), 'epiq-gui-e2e-global-'),
 	);
+	leftovers.push(() => fs.rmSync(globalDir, {recursive: true, force: true}));
 	const cliPath = path.resolve(process.cwd(), 'dist/index.js');
 
 	// The in-process GUI server reads this too, so it must be on our own env.
@@ -54,6 +65,18 @@ export const startSeedTui = (): SeedTui => {
 		output += data.replace(ANSI, '');
 	});
 
+	const destroy = () => {
+		try {
+			child.write('\x03');
+			child.kill();
+		} catch {
+			// already gone
+		}
+	};
+
+	// First, so the TUI stops writing into its dirs before they go.
+	leftovers.unshift(destroy);
+
 	return {
 		cwd,
 		input: value => child.write(value),
@@ -74,20 +97,11 @@ export const startSeedTui = (): SeedTui => {
 		forget: () => {
 			output = '';
 		},
-		destroy: () => {
-			try {
-				child.write('\x03');
-				child.kill();
-			} catch {
-				// already gone
-			}
-		},
+		destroy,
 	};
 };
 
-export const seedProject = async (): Promise<string> => {
-	const tui = startSeedTui();
-
+const seed = async (tui: SeedTui): Promise<void> => {
 	// ENTER is a separate write after the prompt asks for it, or it is dropped.
 	const pause = () => new Promise(resolve => setTimeout(resolve, 200));
 
@@ -131,6 +145,19 @@ export const seedProject = async (): Promise<string> => {
 	// The typed command already shows "QA", so forget the buffer before waiting.
 	tui.forget();
 	await tui.waitFor('QA');
+};
+
+// The seeded repo; its dirs stay until `removeSeedDirs`. A seed that throws
+// removes them first, since its caller never learns where they are.
+export const seedProject = async (): Promise<string> => {
+	const tui = startSeedTui();
+
+	try {
+		await seed(tui);
+	} catch (error) {
+		removeSeedDirs();
+		throw error;
+	}
 
 	tui.destroy();
 
