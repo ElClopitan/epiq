@@ -842,8 +842,16 @@ test('the log pops out into its own window, and comes back when it closes', asyn
 		.click();
 	await expect(page).toHaveURL(/\/issue\/[A-Z0-9]{7}\?tab=overview/);
 
-	// The window's own way back, which is the same as closing it.
-	await popup.getByTestId('log-dock').click();
+	// The window's own way back, which is the same as closing it. The click
+	// closes the popup, so Playwright may see the page go away mid-action.
+	const closed = popup.waitForEvent('close');
+	await popup
+		.getByTestId('log-dock')
+		.click()
+		.catch((error: unknown) => {
+			if (!popup.isClosed()) throw error;
+		});
+	await closed;
 	await expect(panel).toBeVisible();
 	await expect(box).toHaveAttribute('aria-pressed', 'true');
 
