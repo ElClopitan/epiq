@@ -6,7 +6,6 @@ import pty from 'node-pty';
 
 // A minimal pty driver: the vitest helper's @xterm/headless import only resolves under vitest.
 
-// eslint-disable-next-line no-control-regex
 const ANSI = /\x1B\[[0-9;?]*[ -/]*[@-~]|\x1B[@-Z\\-_]/g;
 
 export type SeedTui = {
@@ -23,6 +22,19 @@ export type SeedTui = {
 // point, even mid-seed, can remove it.
 const leftovers: Array<() => void> = [];
 
+const rmWithRetry = (p: string, opts: {recursive: boolean; force: boolean}) => {
+	let attempt = 0;
+	while (true) {
+		try {
+			fs.rmSync(p, opts);
+			return;
+		} catch (e) {
+			attempt++;
+			if (attempt >= 3) throw e;
+		}
+	}
+};
+
 // Stops any seed TUI still running and removes the temp dirs seeds made.
 export const removeSeedDirs = () => {
 	for (const remove of leftovers.splice(0)) remove();
@@ -30,13 +42,25 @@ export const removeSeedDirs = () => {
 
 export const startSeedTui = (): SeedTui => {
 	const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'epiq-gui-e2e-'));
-	leftovers.push(() => fs.rmSync(cwd, {recursive: true, force: true}));
+	leftovers.push(() => {
+		try {
+			rmWithRetry(cwd, {recursive: true, force: true});
+		} catch {
+			/* ENOTEMPTY etc */
+		}
+	});
 	// Outside the repo, or the global dir itself becomes an uncommitted change
 	// and `:init` refuses. HOME is left alone: git still needs ~/.gitconfig.
 	const globalDir = fs.mkdtempSync(
 		path.join(os.tmpdir(), 'epiq-gui-e2e-global-'),
 	);
-	leftovers.push(() => fs.rmSync(globalDir, {recursive: true, force: true}));
+	leftovers.push(() => {
+		try {
+			rmWithRetry(globalDir, {recursive: true, force: true});
+		} catch {
+			/* ENOTEMPTY etc */
+		}
+	});
 	const cliPath = path.resolve(process.cwd(), 'dist/index.js');
 
 	// The in-process GUI server reads this too, so it must be on our own env.

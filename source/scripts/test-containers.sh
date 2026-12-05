@@ -17,19 +17,21 @@ set -u
 
 # Compute the hash of the e2e image inputs. Rebuild the image when this changes
 # (package.json, package-lock.json, or the Dockerfile changed).
-deps_hash=$(cat package.json package-lock.json source/test/e2e/Dockerfile | sha256sum | cut -c1-16)
+deps_hash=$(sh source/scripts/e2e-deps-hash.sh) || exit 1
 
 # Check if the image exists and has the correct deps hash.
 existing_hash=$(docker image inspect -f '{{index .Config.Labels "epiq.deps"}}' epiq-e2e 2>/dev/null || true)
 
 if [ -z "$existing_hash" ]; then
-	echo "epiq-e2e image not found; building it (npm run build:e2e:image)..."
+	reason="epiq-e2e image missing or unlabelled"
+	echo "$reason; building it (npm run build:e2e:image)..."
 	if ! npm run build:e2e:image; then
 		echo "Could not build the epiq-e2e image; the e2e and collaboration suites cannot run." >&2
 		exit 1
 	fi
 elif [ "$existing_hash" != "$deps_hash" ]; then
-	echo "epiq-e2e image has stale dependencies (label $existing_hash != $deps_hash); rebuilding..."
+	reason="epiq-e2e image has stale dependencies (label $existing_hash != $deps_hash)"
+	echo "$reason; rebuilding..."
 	if ! npm run build:e2e:image; then
 		echo "Could not rebuild the epiq-e2e image; the e2e and collaboration suites cannot run." >&2
 		exit 1
