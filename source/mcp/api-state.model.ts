@@ -92,9 +92,17 @@ export type ApiIssueBrief = {
 	title: string;
 	swimlane: string;
 	swimlaneId: string;
+	/** 0-based index within its lane, in the order the TUI shows it. */
+	position: number;
 	tags: string[];
 	assignees: string[];
 	goal?: ApiGoalRef;
+};
+
+// A full list entry: the issue plus where it sits in its lane.
+export type ApiListedIssue = ApiIssue & {
+	/** 0-based index within its lane, in the order the TUI shows it. */
+	position: number;
 };
 
 export type ApiSwimlane = {

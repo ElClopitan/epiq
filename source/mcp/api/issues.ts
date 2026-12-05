@@ -26,6 +26,7 @@ import {
 	succeeded,
 } from '../../lib/model/result-types.js';
 import {nodeRepo} from '../../lib/repository/node-repo.js';
+import {byRank} from '../../lib/repository/children.js';
 import {
 	resolveAndPersistRankForCreate,
 	resolveAndPersistRankForMove,
@@ -50,10 +51,10 @@ import {
 import {sanitizeInlineText} from '../../lib/utils/string.utils.js';
 import {
 	ApiBatchOutcome,
-	ApiIssue,
 	ApiIssueBrief,
 	ApiIssueDetail,
 	ApiIssueHistoryEntry,
+	ApiListedIssue,
 } from '../api-state.model.js';
 import {
 	ToolInput,
@@ -195,10 +196,12 @@ const sameName = (a: string, b: string) =>
 export function listIssues(
 	input: ListIssuesInput & {brief: true},
 ): Promise<Result<ApiIssueBrief[]>>;
-export function listIssues(input: ListIssuesInput): Promise<Result<ApiIssue[]>>;
+export function listIssues(
+	input: ListIssuesInput,
+): Promise<Result<ApiListedIssue[]>>;
 export async function listIssues(
 	input: ListIssuesInput,
-): Promise<Result<ApiIssue[] | ApiIssueBrief[]>> {
+): Promise<Result<ApiListedIssue[] | ApiIssueBrief[]>> {
 	const bootResult = await bootLocal(input.repoRoot);
 	if (isFail(bootResult)) return bootResult;
 
@@ -232,7 +235,12 @@ export async function listIssues(
 				!query ||
 				n.title.toLowerCase().includes(query) ||
 				(n.props.description ?? '').toLowerCase().includes(query),
-		);
+		)
+		.sort(byLaneOrder(nodes));
+
+	// Counted over the whole lane, not the narrowed list, so a position means
+	// the same slot whatever filter found the ticket.
+	const positionOf = lanePositions(nodesOf('TICKET').filter(n => !n.isDeleted));
 
 	const swimlaneTitle = (n: Ticket) =>
 		sanitizeInlineText(
@@ -250,6 +258,7 @@ export async function listIssues(
 						title: sanitizeInlineText(n.title),
 						swimlane: swimlaneTitle(n),
 						swimlaneId: n.parentNodeId!,
+						position: positionOf(n),
 						tags: getIssueTags(n).map(tag => tag.name),
 						assignees: getIssueAssignees(n).map(a => a.name),
 						...goalFields(n),
@@ -270,16 +279,65 @@ export async function listIssues(
 					createdAt: ulidTimeMs(n.id),
 					enteredLaneAt: enteredLaneAt(n.history, ulidTimeMs(n.id)),
 					parentNodeId: n.parentNodeId!,
+					position: positionOf(n),
 					isClosed: n.parentNodeId === CLOSED_SWIMLANE_ID,
 					boardIds: boardsEverOnOf(n),
 					readonly: Boolean(n.readonly),
 					tags: getIssueTags(n),
 					assignees: getIssueAssignees(n),
 					...goalFields(n),
-				} satisfies ApiIssue),
+				} satisfies ApiListedIssue),
 		),
 	);
 }
+
+// A missing node (a lane or board not in the state) sorts after a present one.
+const byRankOrMissing = (
+	left: NavNode<AnyContext> | undefined,
+	right: NavNode<AnyContext> | undefined,
+): number => (left && right ? byRank(left, right) : left ? -1 : right ? 1 : 0);
+
+// Lane order as the TUI shows it: by board, then by lane within the board,
+// then by the ticket's own rank within the lane. All three use `byRank`.
+const byLaneOrder =
+	(nodes: Record<string, NavNode<AnyContext>>) =>
+	(left: Ticket, right: Ticket): number => {
+		if (left.parentNodeId === right.parentNodeId) return byRank(left, right);
+
+		const leftLane = left.parentNodeId ? nodes[left.parentNodeId] : undefined;
+		const rightLane = right.parentNodeId
+			? nodes[right.parentNodeId]
+			: undefined;
+		const boardOf = (lane: NavNode<AnyContext> | undefined) =>
+			lane?.parentNodeId ? nodes[lane.parentNodeId] : undefined;
+
+		return (
+			byRankOrMissing(boardOf(leftLane), boardOf(rightLane)) ||
+			byRankOrMissing(leftLane, rightLane) ||
+			// Two lanes the state lacks: any fixed order keeps the sort total.
+			((left.parentNodeId ?? '') < (right.parentNodeId ?? '') ? -1 : 1)
+		);
+	};
+
+// Each ticket's 0-based index within its lane, in `byRank` order.
+const lanePositions = (tickets: Ticket[]): ((ticket: Ticket) => number) => {
+	const byLane = new Map<string, Ticket[]>();
+	for (const ticket of tickets) {
+		const lane = ticket.parentNodeId ?? '';
+		const members = byLane.get(lane);
+		if (members) members.push(ticket);
+		else byLane.set(lane, [ticket]);
+	}
+
+	const position = new Map<string, number>();
+	for (const members of byLane.values()) {
+		members.sort(byRank).forEach((ticket, index) => {
+			position.set(ticket.id, index);
+		});
+	}
+
+	return ticket => position.get(ticket.id) ?? 0;
+};
 
 export const createIssue = async (input: CreateIssueInput) => {
 	const ready = await bootedWithActorAndState(input.repoRoot);

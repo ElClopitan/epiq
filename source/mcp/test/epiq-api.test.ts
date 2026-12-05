@@ -1,4 +1,12 @@
-import {beforeAll, beforeEach, describe, expect, it, vi} from 'vitest';
+import {
+	afterEach,
+	beforeAll,
+	beforeEach,
+	describe,
+	expect,
+	it,
+	vi,
+} from 'vitest';
 import {isFail, Result, succeeded} from '../../lib/model/result-types.js';
 import {REMOVED_CONTRIBUTOR_NAME} from '../../lib/model/app-state.model.js';
 import {
@@ -1235,10 +1243,144 @@ describe('mcp tools', () => {
 				title: 'Fix bug',
 				swimlane: 'Todo',
 				swimlaneId: 'swimlane-1',
+				position: 0,
 				tags: ['bug'],
 				assignees: ['Alice'],
 			});
 			expect(result.value.every(issue => !('description' in issue))).toBe(true);
+		});
+
+		// `epiq_issue_move position` sets a rank; the list has to honour it, or
+		// moving a ticket to the top of a lane steers nothing that reads the list.
+		describe('lane order', () => {
+			const lane = (id: string, rank: string) => ({
+				id,
+				title: id,
+				context: 'SWIMLANE' as const,
+				parentNodeId: 'board-rank',
+				readonly: false,
+				isDeleted: false,
+				rank,
+			});
+			const ticket = (label: string, parent: string, rank: string) => ({
+				id: fixtureId(label),
+				title: label,
+				context: 'TICKET' as const,
+				parentNodeId: parent,
+				readonly: false,
+				isDeleted: false,
+				rank,
+				props: {description: '', tags: [], assignees: []},
+			});
+
+			// Created A, B, C (their ULIDs ascend in that order), ranked so the TUI
+			// shows C, A, B. The second lane's tickets rank below all of the
+			// first's, so only a sort by lane first keeps them after it.
+			const added = {
+				'board-rank': {
+					id: 'board-rank',
+					title: 'Rank board',
+					context: 'BOARD' as const,
+					parentNodeId: 'workspace-1',
+					readonly: false,
+					isDeleted: false,
+					rank: 'e0',
+				},
+				'lane-rank-2': lane('lane-rank-2', 'b0'),
+				'lane-rank-1': lane('lane-rank-1', 'a0'),
+				[fixtureId('rank-a')]: ticket('rank-a', 'lane-rank-1', 'b0'),
+				[fixtureId('rank-b')]: ticket('rank-b', 'lane-rank-1', 'c0'),
+				[fixtureId('rank-c')]: ticket('rank-c', 'lane-rank-1', 'a0'),
+				[fixtureId('rank-d')]: ticket('rank-d', 'lane-rank-2', '01'),
+				[fixtureId('rank-e')]: ticket('rank-e', 'lane-rank-2', '00'),
+			};
+
+			beforeEach(() => {
+				Object.assign(nodes, added);
+			});
+
+			afterEach(() => {
+				for (const id of Object.keys(added)) delete nodes[id];
+			});
+
+			it('lists one lane in rank order, not creation order, with 0-based positions', async () => {
+				const result = await tools.listIssues({
+					repoRoot: '/repo',
+					swimlaneId: 'lane-rank-1',
+					brief: false,
+				});
+
+				expect(isFail(result)).toBe(false);
+				if (isFail(result)) return;
+				expect(result.value.map(issue => [issue.id, issue.position])).toEqual([
+					[fixtureId('rank-c'), 0],
+					[fixtureId('rank-a'), 1],
+					[fixtureId('rank-b'), 2],
+				]);
+			});
+
+			it("lists every issue of the board's first lane before the second's", async () => {
+				const result = await tools.listIssues({
+					repoRoot: '/repo',
+					boardId: 'board-rank',
+					brief: false,
+				});
+
+				expect(isFail(result)).toBe(false);
+				if (isFail(result)) return;
+				expect(
+					result.value.map(issue => [
+						issue.parentNodeId,
+						issue.id,
+						issue.position,
+					]),
+				).toEqual([
+					['lane-rank-1', fixtureId('rank-c'), 0],
+					['lane-rank-1', fixtureId('rank-a'), 1],
+					['lane-rank-1', fixtureId('rank-b'), 2],
+					['lane-rank-2', fixtureId('rank-e'), 0],
+					['lane-rank-2', fixtureId('rank-d'), 1],
+				]);
+			});
+
+			it('brief output carries the position too', async () => {
+				const result = await tools.listIssues({
+					repoRoot: '/repo',
+					boardId: 'board-rank',
+					brief: true,
+				});
+
+				expect(isFail(result)).toBe(false);
+				if (isFail(result)) return;
+				expect(
+					result.value.map(issue => [
+						issue.swimlaneId,
+						issue.id,
+						issue.position,
+					]),
+				).toEqual([
+					['lane-rank-1', fixtureId('rank-c'), 0],
+					['lane-rank-1', fixtureId('rank-a'), 1],
+					['lane-rank-1', fixtureId('rank-b'), 2],
+					['lane-rank-2', fixtureId('rank-e'), 0],
+					['lane-rank-2', fixtureId('rank-d'), 1],
+				]);
+			});
+
+			// Narrowing does not renumber: a position names the slot in the lane.
+			it('keeps the whole-lane position when a query narrows the list', async () => {
+				const result = await tools.listIssues({
+					repoRoot: '/repo',
+					query: 'rank-b',
+					brief: true,
+				});
+
+				expect(isFail(result)).toBe(false);
+				if (isFail(result)) return;
+				expect(result.value.map(issue => [issue.id, issue.position])).toEqual([
+					[fixtureId('rank-b'), 2],
+				]);
+			});
 		});
 	});
 
