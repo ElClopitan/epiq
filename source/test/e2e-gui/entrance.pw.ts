@@ -1,5 +1,5 @@
 import {expect, test} from './fixtures.js';
-import {GROWING, PLAYING, landedAfter} from './landed.js';
+import {ENTERING, GROWING, PLAYING, landedAfter} from './landed.js';
 
 // The bars animate through CSS; the scatter is drawn to a canvas and marks its
 // own entrance with a data attribute instead. Both count as an entrance.
@@ -59,14 +59,9 @@ test('the entrance plays for view changes, not for incoming data', async ({
 	// would prove nothing. Opening it refetches once.
 	const beforeLog = await landed();
 	await page.getByTestId('log-toggle').click();
-	await page.waitForFunction(
-		landedAfter(
-			beforeLog,
-			`{growing: document.querySelectorAll('${GROWING}').length, playing: document.querySelectorAll('${PLAYING}').length}`,
-		),
-		null,
-		{polling: 'raf'},
-	);
+	await page.waitForFunction(landedAfter(beforeLog, ENTERING), null, {
+		polling: 'raf',
+	});
 	await settled();
 
 	await page.evaluate(WATCH);
@@ -75,14 +70,9 @@ test('the entrance plays for view changes, not for incoming data', async ({
 	const beforeScope = await landed();
 	await page.evaluate(RESET);
 	await page.getByRole('button', {name: 'Week', exact: true}).click();
-	await page.waitForFunction(
-		landedAfter(
-			beforeScope,
-			`{growing: document.querySelectorAll('${GROWING}').length, playing: document.querySelectorAll('${PLAYING}').length}`,
-		),
-		null,
-		{polling: 'raf'},
-	);
+	await page.waitForFunction(landedAfter(beforeScope, ENTERING), null, {
+		polling: 'raf',
+	});
 	await expect
 		.poll(() => page.evaluate<number>(READ), {
 			message: 'a scope change should animate',
@@ -120,14 +110,7 @@ test('the entrance plays for view changes, not for incoming data', async ({
 	const onLanding = await page.waitForFunction<{
 		growing: number;
 		playing: number;
-	}>(
-		landedAfter(
-			beforeData,
-			`{growing: document.querySelectorAll('${GROWING}').length, playing: document.querySelectorAll('${PLAYING}').length}`,
-		),
-		null,
-		{polling: 'raf'},
-	);
+	}>(landedAfter(beforeData, ENTERING), null, {polling: 'raf'});
 	const entering = await onLanding.jsonValue();
 	await settled();
 	const onIncomingData = await page.evaluate<number>(READ);
