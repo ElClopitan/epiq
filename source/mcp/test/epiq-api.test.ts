@@ -1381,20 +1381,21 @@ describe('mcp tools', () => {
 					[fixtureId('rank-b'), 2],
 				]);
 			});
-			// A ticket in a lane that vanished from nodes, and one in a lane whose
-			// board vanished: both sort after the tickets in lanes the state knows.
+			// Two tickets in a lane that is not in nodes, and one in a lane that exists
+			// but whose board is not in nodes: all three sort after every board-rank
+			// ticket.
 			it('sorts tickets in missing lanes after the known ones', async () => {
-				nodes['orphan-board'] = {
-					id: 'orphan-board',
-					title: 'Orphan board',
-					context: 'BOARD' as const,
-					parentNodeId: 'workspace-1',
-					readonly: false,
-					isDeleted: false,
-					rank: 'f0',
+				nodes['lane-noboard'] = {
+					...lane('lane-noboard', 'a0'),
+					parentNodeId: 'gone-board',
 				};
 				nodes[fixtureId('orphan-1')] = ticket('orphan-1', 'orphan-lane', 'a0');
 				nodes[fixtureId('orphan-2')] = ticket('orphan-2', 'orphan-lane', 'b0');
+				nodes[fixtureId('noboard-1')] = ticket(
+					'noboard-1',
+					'lane-noboard',
+					'a0',
+				);
 
 				try {
 					const result = await tools.listIssues({
@@ -1408,17 +1409,23 @@ describe('mcp tools', () => {
 					const refs = result.value.map(issue => issue.id);
 					expect(refs).toContain(fixtureId('orphan-1'));
 					expect(refs).toContain(fixtureId('orphan-2'));
+					expect(refs).toContain(fixtureId('noboard-1'));
 
-					// Both orphans come after the board-rank tickets.
-					const rankE = refs.indexOf(fixtureId('rank-e'));
-					const orphan1 = refs.indexOf(fixtureId('orphan-1'));
-					const orphan2 = refs.indexOf(fixtureId('orphan-2'));
-					expect(orphan1).toBeGreaterThan(rankE);
-					expect(orphan2).toBeGreaterThan(rankE);
+					// Each one comes after the last board-rank ticket.
+					const last = Math.max(
+						...['rank-a', 'rank-b', 'rank-c', 'rank-d', 'rank-e'].map(label =>
+							refs.indexOf(fixtureId(label)),
+						),
+					);
+					expect(last).toBeGreaterThanOrEqual(0);
+					for (const label of ['orphan-1', 'orphan-2', 'noboard-1']) {
+						expect(refs.indexOf(fixtureId(label))).toBeGreaterThan(last);
+					}
 				} finally {
-					delete nodes['orphan-board'];
+					delete nodes['lane-noboard'];
 					delete nodes[fixtureId('orphan-1')];
 					delete nodes[fixtureId('orphan-2')];
+					delete nodes[fixtureId('noboard-1')];
 				}
 			});
 
