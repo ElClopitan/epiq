@@ -89,7 +89,7 @@ describe('processes connecting repos to one board at once', () => {
 		);
 		// Nine cold `tsx` starts at once: 10 s on a quiet 6-core Orin, 20 s
 		// beside 18 busy loops, and past 30 s in its pre-push gate (QP25JM7).
-		// The vitest default (60 s) covers that; a lost connect fails the
-		// assertions above, not the clock.
-	}, 60_000);
+		// The testTimeout in vitest.config.ts (60 s) covers that; a lost
+		// connect fails the assertions above, not the clock.
+	});
 });

@@ -304,9 +304,9 @@ describe('resolving the list readers see', () => {
 
 		const timeFold = (events: ReturnType<typeof ev>[]) => {
 			const started = process.cpuUsage();
-			const resolved = resolveRepos(foldRepoEvents(events));
+			resolveRepos(foldRepoEvents(events));
 			const spent = process.cpuUsage(started);
-			return {resolved, cpuMs: (spent.user + spent.system) / 1000};
+			return (spent.user + spent.system) / 1000;
 		};
 
 		// Warm the JIT on the small log so no timed run is the cold one.
@@ -314,15 +314,13 @@ describe('resolving the list readers see', () => {
 
 		let fastestSmall = Number.POSITIVE_INFINITY;
 		let fastestLarge = Number.POSITIVE_INFINITY;
-		let resolved = resolveRepos(foldRepoEvents([]));
 		for (let run = 0; run < 3; run++) {
-			fastestSmall = Math.min(fastestSmall, timeFold(small).cpuMs);
-			const sample = timeFold(large);
-			fastestLarge = Math.min(fastestLarge, sample.cpuMs);
-			resolved = sample.resolved;
+			fastestSmall = Math.min(fastestSmall, timeFold(small));
+			fastestLarge = Math.min(fastestLarge, timeFold(large));
 		}
 
 		expect(fastestLarge / fastestSmall).toBeLessThan(30);
+		const resolved = resolveRepos(foldRepoEvents(large));
 		expect(resolved.live).toHaveLength(MAX_REPOS);
 		expect(resolved.overLimit).toHaveLength(20_000 - MAX_REPOS);
 	});
