@@ -7,6 +7,9 @@
 #
 #   - prettier --check and eslint --quiet on the changed .ts/.tsx files;
 #   - tsc --noEmit on the whole project (`npm run build`; about 30 s);
+#   - tsc --noEmit on the GUI client (`npm run build:gui:types`; about 15 s),
+#     when the push changes a file under source/gui/client/ (which the root
+#     tsconfig excludes) or has no base;
 #   - the unit tests related to the changed files (`vitest related`), which
 #     is every test that imports one of them, directly or not.
 #
@@ -151,6 +154,14 @@ fi
 
 run typecheck npm run build &
 
+# The root tsconfig excludes source/gui; the client has its own tsconfig.
+# With no base the changed list is empty, so check the client anyway.
+if [ $no_base -eq 1 ] || grep -q '^source/gui/client/' "$changed"; then
+	run guitypes npm run build:gui:types &
+else
+	skip guitypes 'no changed GUI client files'
+fi
+
 vitest_exclude='--exclude source/test/e2e/** --exclude source/test/e2e-collab/** --exclude source/test/e2e-gui/**'
 if [ $no_base -eq 1 ]; then
 	echo "pre-push-fast: no base to diff against; running the smoke list"
@@ -169,7 +180,7 @@ fi
 wait
 
 failed=0
-for name in prettier lint typecheck test; do
+for name in prettier lint typecheck guitypes test; do
 	echo "--- $name ---"
 	cat "$log_dir/$name.log"
 	[ "$(cat "$log_dir/$name.rc")" -eq 0 ] || failed=1
