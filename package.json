@@ -55,7 +55,7 @@
 		"test:gui": "playwright test",
 		"test:gui:warnings": "export IS_CI=true EPIQ_GUI_DEV_BUILD=1 && npm run build:npm && playwright install chromium && playwright test",
 		"test:gui:ci": "export IS_CI=true && npm run build:npm && playwright install chromium && playwright test",
-		"build:e2e:image": "docker build --label epiq.deps=$(sh source/scripts/e2e-deps-hash.sh) -f source/test/e2e/Dockerfile -t epiq-e2e .",
+		"build:e2e:image": "h=$(sh source/scripts/e2e-deps-hash.sh) && docker build --label epiq.deps=$h -f source/test/e2e/Dockerfile -t epiq-e2e .",
 		"prepack": "npm run build:publish",
 		"pack:check": "rm -f epiq-*.tgz && npm pack && FILE=$(ls -t epiq-*.tgz | head -n 1) && echo \"$FILE\" && tar -tf \"$FILE\"",
 		"publish:dry": "rm -f epiq-*.tgz && npm pack && FILE=$(ls -t epiq-*.tgz | head -n 1) && npm publish --dry-run \"$FILE\"",

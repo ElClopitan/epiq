@@ -10,8 +10,8 @@
 #   - tsc --noEmit on the GUI client (`npm run build:gui:types`; about 15 s),
 #     when the push adds, changes or deletes a file the client build reads
 #     (source/gui/client/, which the root tsconfig excludes, the shared
-#     source/lib/ and source/version.ts, package.json, the lockfile or a root
-#     tsconfig), or has no base;
+#     source/lib/ and source/version.ts, package.json, the lockfile, or a root
+#     tsconfig as a precaution), or has no base;
 #   - the unit tests related to the changed files (`vitest related`), which
 #     is every test that imports one of them, directly or not.
 #
@@ -106,10 +106,15 @@ if [ $pushed -eq 1 ] && ! git diff --quiet HEAD --; then
 	exit 1
 fi
 
+# Untracked files tsc, vitest, prettier or eslint would read. Claude Code
+# writes .claude/settings.local.json (untracked; .claude/ is not ignored
+# because it holds a tracked skill); none of them read it. Expanded unquoted:
+# `set -f` above keeps the shell from globbing the patterns, so git gets them.
+code_pathspecs='*.ts *.tsx *.mts *.cts *.js *.mjs *.cjs *.jsx *.json :(exclude).claude/settings.local.json'
+
 if [ $pushed -eq 1 ]; then
-	# Claude Code writes .claude/settings.local.json (untracked; .claude/ is not
-	# ignored because it holds a tracked skill). tsc and vitest never read it.
-	untracked=$(git ls-files --others --exclude-standard -- '*.ts' '*.tsx' '*.mts' '*.cts' '*.js' '*.mjs' '*.cjs' '*.jsx' '*.json' ':(exclude).claude/settings.local.json')
+	# shellcheck disable=SC2086 # word splitting is the pathspec list
+	untracked=$(git ls-files --others --exclude-standard -- $code_pathspecs)
 	if [ -n "$untracked" ]; then
 		echo "pre-push-fast: untracked files the checks would read; add, stash (-u) or remove them first:" >&2
 		echo "$untracked" >&2
@@ -122,7 +127,11 @@ if [ $pushed -eq 0 ]; then
 	if main=$(main_ref) && base=$(git merge-base HEAD "$main"); then
 		git -c core.quotePath=false diff --name-only --diff-filter=ACMR "$base" >>"$changed"
 		git -c core.quotePath=false diff --name-only --no-renames "$base" >>"$touched"
-		git -c core.quotePath=false ls-files --others --exclude-standard -- ':(exclude).claude/settings.local.json' | tee -a "$touched" >>"$changed"
+		# Every untracked path routes the checks (conservative); only code and
+		# JSON count as changed files, as on a real push.
+		git -c core.quotePath=false ls-files --others --exclude-standard -- ':(exclude).claude/settings.local.json' >>"$touched"
+		# shellcheck disable=SC2086
+		git -c core.quotePath=false ls-files --others --exclude-standard -- $code_pathspecs >>"$changed"
 		echo "pre-push-fast: base $(git rev-parse --short "$base") ($main merge-base)"
 	else
 		no_base=1
@@ -165,7 +174,9 @@ run typecheck npm run build &
 # The root tsconfig excludes source/gui; the client has its own tsconfig. It
 # also reads source/lib/, source/version.ts and the installed @types (`tsc
 # --listFilesOnly -p source/gui/client/tsconfig.json` lists them), so edits
-# there can break it too. With no base the lists are empty, so check anyway.
+# there can break it too. The client tsconfig does not extend a root
+# tsconfig*.json; those are in the pattern only as a precaution. With no base
+# the lists are empty, so check anyway.
 gui_inputs='^(source/gui/client/|source/lib/|source/version\.ts$|package(-lock)?\.json$|tsconfig[^/]*\.json$)'
 if [ $no_base -eq 1 ] || grep -qE "$gui_inputs" "$touched"; then
 	run guitypes npm run build:gui:types &

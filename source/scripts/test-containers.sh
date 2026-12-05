@@ -22,22 +22,21 @@ deps_hash=$(sh source/scripts/e2e-deps-hash.sh) || exit 1
 # Check if the image exists and has the correct deps hash.
 existing_hash=$(docker image inspect -f '{{index .Config.Labels "epiq.deps"}}' epiq-e2e 2>/dev/null || true)
 
+reason=
 if [ -z "$existing_hash" ]; then
 	reason="epiq-e2e image missing or unlabelled"
-	echo "$reason; building it (npm run build:e2e:image)..."
-	if ! npm run build:e2e:image; then
-		echo "Could not build the epiq-e2e image; the e2e and collaboration suites cannot run." >&2
-		exit 1
-	fi
 elif [ "$existing_hash" != "$deps_hash" ]; then
 	reason="epiq-e2e image has stale dependencies (label $existing_hash != $deps_hash)"
-	echo "$reason; rebuilding..."
-	if ! npm run build:e2e:image; then
-		echo "Could not rebuild the epiq-e2e image; the e2e and collaboration suites cannot run." >&2
+fi
+
+if [ -n "$reason" ]; then
+	echo "$reason; building it (npm run build:e2e:image)..."
+	npm run build:e2e:image || {
+		echo "Could not build the epiq-e2e image; the e2e and collaboration suites cannot run." >&2
 		exit 1
-	fi
+	}
 else
-	echo "epiq-e2e image is up to date (label $existing_hash)."
+	echo "epiq-e2e image is up to date (label $deps_hash)."
 fi
 
 log_dir=$(mktemp -d)

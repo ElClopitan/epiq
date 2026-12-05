@@ -43,9 +43,9 @@ let ready = false;
 const shutdown = () => {
 	for (const server of servers) server.close();
 	try {
-		fs.rmSync(HANDOFF_PATH, {force: true, maxRetries: 3});
+		fs.rmSync(HANDOFF_PATH, {force: true});
 	} catch {
-		// ENOTEMPTY etc; the path is small and will be cleaned up next run.
+		// EACCES or EPERM; the file is small and will be cleaned up next run.
 	}
 	// The seeded repo and its global dir: nothing else removes them.
 	removeSeedDirs();
