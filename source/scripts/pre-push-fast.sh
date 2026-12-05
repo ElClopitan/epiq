@@ -26,6 +26,7 @@
 # Every check reads the working tree, so a real push must push HEAD from a
 # clean tree: the gate refuses when a pushed sha is not HEAD, or when tracked
 # files have uncommitted changes. Only a hand run includes the working tree.
+# Untracked code and JSON files are refused too: tsc and vitest read them.
 
 set -u
 # File lists and the --exclude globs below are split on purpose; never expand
@@ -93,6 +94,15 @@ done
 if [ $pushed -eq 1 ] && ! git diff --quiet HEAD --; then
 	echo "pre-push-fast: uncommitted changes to tracked files; commit or stash them first" >&2
 	exit 1
+fi
+
+if [ $pushed -eq 1 ]; then
+	untracked=$(git ls-files --others --exclude-standard -- '*.ts' '*.tsx' '*.mts' '*.cts' '*.js' '*.mjs' '*.cjs' '*.jsx' '*.json')
+	if [ -n "$untracked" ]; then
+		echo "pre-push-fast: untracked files the checks would read; add, stash (-u) or remove them first:" >&2
+		echo "$untracked" >&2
+		exit 1
+	fi
 fi
 
 if [ $pushed -eq 0 ]; then
