@@ -1,4 +1,8 @@
 #!/usr/bin/env sh
+# 'run test ... &' starts our job runner's "test" job in the background; the
+# & is meant. shellcheck 0.12 reads it as test(1) and a typo for && (SC2265),
+# and only a file-wide directive silences that.
+# shellcheck disable=SC2265
 
 # Fork-only (ElClopitan/epiq): the fast pre-push gate. Upstream's full gate,
 # source/scripts/pre-push.sh, runs about 3000 tests in about 20 minutes on the
@@ -82,7 +86,7 @@ main_ref() {
 
 no_base=0
 pushed=0
-while read -r local_ref local_sha remote_ref remote_sha; do
+while read -r local_ref local_sha _remote_ref remote_sha; do
 	[ -n "${local_sha:-}" ] || continue
 	# Deleting a remote ref pushes no code.
 	[ "$local_sha" = "$zero" ] && continue

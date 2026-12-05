@@ -1,4 +1,8 @@
 #!/usr/bin/env sh
+# 'run test ... &' starts our job runner's "test" job in the background; the
+# & is meant. shellcheck 0.12 reads it as test(1) and a typo for && (SC2265),
+# and only a file-wide directive silences that.
+# shellcheck disable=SC2265
 
 # The pre-push gate. Lint, typecheck and the unit suite run at once and
 # alongside one build, which feeds the docker suites and then the GUI browser

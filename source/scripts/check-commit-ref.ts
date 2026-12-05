@@ -19,7 +19,7 @@ import {
 } from '../lib/project-setup/project-identity.js';
 import {resolveClosestEpiqProjectRoot} from '../lib/storage/paths.js';
 import {refToken} from '../lib/utils/commit-ref.js';
-import {checkCommitMsg} from '../lib/utils/commit-ref-board.js';
+import {checkCommitMsg, refusedOnError} from '../lib/utils/commit-ref-board.js';
 
 const allow = (): never => process.exit(0);
 
@@ -82,10 +82,9 @@ try {
 	await main();
 } catch (error) {
 	if (refd === null) allow();
-
-	const message = error instanceof Error ? error.message : String(error);
-	process.stderr.write(
-		`\nCommit refused: "${refd}" looks like a ticket ref, but checking it failed: ${message}\n\nCommit without a ref, or fix it. --no-verify skips this check.\n\n`,
-	);
-	process.exit(1);
+	else {
+		const verdict = refusedOnError(refd, error);
+		process.stderr.write(verdict.stderr);
+		process.exit(verdict.code);
+	}
 }

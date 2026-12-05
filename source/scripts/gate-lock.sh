@@ -28,7 +28,10 @@
 # inherit it, and one long-lived leftover would hold the lock for good. The
 # keeper is double-forked, so the gate's own `wait` never waits for it. It
 # holds the lock while the gate's shell lives and lets go within a second of it
-# exiting, however it exits: normally, on a signal, or on kill -9.
+# exiting, however it exits: normally, on a signal, or on kill -9. Don't kill
+# the keeper (pkill -f gate-lock, say): that frees the lock while the gate still
+# runs and leaves <lock>.info stale. Kill the gate's shell; the keeper follows
+# within a second.
 
 gate_lock() {
 	# Only the real holder may skip: the keeper writes its owner's pid as the
@@ -62,20 +65,26 @@ gate_lock() {
 	# shellcheck disable=SC2016 # expanded by the keeper's own sh, not here
 	gate_lock_keeper='
 		lock=$1 timeout=$2 state=$3 owner=$4
+		# The gate died before it got the lock (kill -9, SIGTERM), so it never
+		# removes its state files: do it here.
+		gone() {
+			rm -f "$state" "$state.pid"
+			exit 0
+		}
 		[ -e "$lock" ] || (umask 000 && : >>"$lock")
 		exec 9<"$lock" || exit 1
 		if ! flock -n 9; then
 			echo wait >"$state"
 			deadline=$(($(date +%s) + timeout))
 			until flock -w 1 9; do
-				kill -0 "$owner" 2>/dev/null || exit 0
+				kill -0 "$owner" 2>/dev/null || gone
 				if [ "$(date +%s)" -ge "$deadline" ]; then
 					echo timeout >"$state"
 					exit 1
 				fi
 			done
 		fi
-		kill -0 "$owner" 2>/dev/null || exit 0
+		kill -0 "$owner" 2>/dev/null || gone
 		printf "%s\n%s\n%s\n" "$owner" "$(date +%H:%M)" "$PWD" >"$lock.info" 2>/dev/null
 		echo ok >"$state"
 		while kill -0 "$owner" 2>/dev/null; do sleep 1; done
@@ -113,7 +122,12 @@ gate_lock() {
 		esac
 		# The keeper only ever exits early on an error: once it holds the lock it
 		# stays until this shell exits.
-		if ! kill -0 "$gate_lock_keeper_pid" 2>/dev/null && [ "$(cat "$gate_lock_state")" != ok ]; then
+		if ! kill -0 "$gate_lock_keeper_pid" 2>/dev/null; then
+			# It may have written "timeout" (or "ok") and exited since the read
+			# above: go round once more and let the case report that.
+			case $(cat "$gate_lock_state") in
+			ok | timeout) continue ;;
+			esac
 			echo "gate: could not take the gate lock $gate_lock_file; not running unlocked." >&2
 			rm -f "$gate_lock_state" "$gate_lock_state.pid"
 			return 1

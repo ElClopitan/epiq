@@ -173,6 +173,18 @@ const refused = (reason: string): CommitMsgVerdict => ({
 	stderr: `\nCommit refused: ${reason}\n\nCommit without a ref, or fix it. --no-verify skips this check.\n\n`,
 });
 
+/** The refusal when checking a subject that starts with `token` threw. */
+export const refusedOnError = (
+	token: string,
+	error: unknown,
+): CommitMsgVerdict => {
+	const message = error instanceof Error ? error.message : String(error);
+
+	return refused(
+		`"${token}" looks like a ticket ref, but checking it failed: ${message}`,
+	);
+};
+
 const describeTried = (sources: BoardSource[]): string =>
 	sources.map(source => `  - ${source.where}: ${source.note}`).join('\n');
 
@@ -249,10 +261,6 @@ export const checkCommitMsg = async ({
 			`the subject starts with a broken ticket ref.\n\n${verdict.reason}`,
 		);
 	} catch (error) {
-		const message = error instanceof Error ? error.message : String(error);
-
-		return refused(
-			`"${token}" looks like a ticket ref, but checking it failed: ${message}`,
-		);
+		return refusedOnError(token, error);
 	}
 };
