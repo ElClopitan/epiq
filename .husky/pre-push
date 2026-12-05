@@ -21,6 +21,8 @@ fi
 
 # The fast gate by default; upstream's full gate (about 20 min on the Orin) with
 # EPIQ_GATE=full git push, or by hand with npm run gate:full.
+# The full gate also tests the working tree, not the pushed sha: push HEAD from
+# a clean tree.
 if [ "${EPIQ_GATE:-}" = "full" ]; then
 	sh source/scripts/pre-push.sh
 else

@@ -13,6 +13,8 @@ if ! command -v npx >/dev/null 2>&1 && [ -x "$HOME/.local/node/bin/npx" ]; then
 	PATH="$HOME/.local/node/bin:$PATH"
 	export PATH
 fi
+# No node: fail open, like a missing board.
+command -v npx >/dev/null 2>&1 || exit 0
 
 # Without npm install, npx would fetch tsx from the network.
 [ -d node_modules ] || exit 0
