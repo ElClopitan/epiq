@@ -9,7 +9,7 @@ import {failed, isFail, Result, succeeded} from '../model/result-types.js';
 import {parsePersistedEnvelope, PersistedEnvelope} from './event-envelope.js';
 import {Actor} from './event.model.js';
 import {isSettledStamp, isVanished} from './log-signature.js';
-import {stripPendingMarker} from './pending-log.js';
+import {partNumberOf, stripPendingMarker} from './pending-log.js';
 
 // The keys every persisted event carries besides its action.
 export const ENVELOPE_KEYS = new Set(['id', 'v', 'userId', 'userName']);
@@ -59,7 +59,9 @@ export const parseEventFileActor = (
 	// Undefined, not '', so the schema's 'unknown' default applies rather than
 	// tripping its min(1).
 	const userName =
-		separatorIndex === -1 ? undefined : baseName.slice(separatorIndex + 1);
+		separatorIndex === -1 || partNumberOf(path.basename(filePath)) !== null
+			? undefined
+			: baseName.slice(separatorIndex + 1);
 
 	const result = EventFileNameSchema.safeParse({
 		// Id only: the name segment is compared against a re-encoded (lowercased)

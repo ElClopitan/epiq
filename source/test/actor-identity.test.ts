@@ -4,10 +4,6 @@ import path from 'node:path';
 import {afterEach, beforeEach, describe, expect, it} from 'vitest';
 import {ensureContributorCurrent} from '../lib/board/board-contributor.js';
 import {loadActorNames, materialize} from '../lib/board/board-log.js';
-import {
-	getPersistFileName,
-	ownEventFileNames,
-} from '../lib/event/event-persist.js';
 import {createRebalanceChildrenEvent} from '../lib/board/create-rebalance-children-event.js';
 import {actorOf, AppEvent} from '../lib/board/board-events.model.js';
 import {isFail} from '../lib/model/result-types.js';
@@ -196,57 +192,6 @@ describe('registering the author of a write', () => {
 
 		expect(isFail(result)).toBe(false);
 		expect(nodeRepo.getContributor(ALICE)).toBeUndefined();
-	});
-});
-
-// A sync stages the actor's old-format log too, which may still hold flushed
-// but uncommitted lines.
-describe('the logs a sync stages for this actor', () => {
-	const current = () => getPersistFileName({userId: ALICE});
-
-	it('is just the current log when there is nothing else', () => {
-		writeLog(current(), ['01H0000000000000000000000A']);
-
-		expect(ownEventFileNames(eventsDir(), current())).toEqual([current()]);
-	});
-
-	it('includes the log this actor wrote under its old name', () => {
-		const legacy = `${ALICE.toLowerCase()}.alice.jsonl`;
-		writeLog(legacy, ['01H0000000000000000000000A']);
-		writeLog(current(), ['01H0000000000000000000000B']);
-
-		// Current last, so the log being written to now is staged after the one
-		// being caught up.
-		expect(ownEventFileNames(eventsDir(), current())).toEqual([
-			legacy,
-			current(),
-		]);
-	});
-
-	// The one thing it must never do. Staging somebody else's log would commit
-	// lines this machine cannot vouch for.
-	it('never reaches for another actor’s log', () => {
-		writeLog(`${BOB.toLowerCase()}.bob.jsonl`, ['01H0000000000000000000000A']);
-		writeLog(`${BOB.toLowerCase()}.jsonl`, ['01H0000000000000000000000B']);
-		writeLog(current(), ['01H0000000000000000000000C']);
-
-		expect(ownEventFileNames(eventsDir(), current())).toEqual([current()]);
-	});
-
-	// A pending log is deliberately untracked — git must not see it.
-	it('leaves the pending log out', () => {
-		writeLog(`${ALICE.toLowerCase()}~pending.jsonl`, [
-			'01H0000000000000000000000A',
-		]);
-		writeLog(current(), ['01H0000000000000000000000B']);
-
-		expect(ownEventFileNames(eventsDir(), current())).toEqual([current()]);
-	});
-
-	it('still names the current log when the directory is missing', () => {
-		expect(ownEventFileNames(path.join(root, 'nowhere'), current())).toEqual([
-			current(),
-		]);
 	});
 });
 

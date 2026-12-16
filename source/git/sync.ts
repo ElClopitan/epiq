@@ -6,8 +6,6 @@ import {
 	setSyncing,
 	setSyncOffline,
 } from '../lib/state/sync-state.js';
-import {ownEventFileNames} from '../lib/event/event-persist.js';
-import {getEventsDirPath} from '../lib/storage/paths.js';
 import {trace} from '../lib/utils/logger.utils.js';
 import {getStateBranch} from './git-constants.js';
 import {
@@ -31,6 +29,7 @@ import {
 } from './git-utils.js';
 import {
 	bootstrapStateBranchStorage,
+	changedEventFileNames,
 	createStateBranchSyncCommit,
 	pushStateBranch,
 	stageStateBranchEventConfig,
@@ -38,7 +37,7 @@ import {
 	stageStateBranchOwnEventFile,
 } from './git.js';
 import {restoreDroppedEventLines, snapshotEventLogs} from './log-integrity.js';
-import {flushPendingLogs} from '../lib/event/pending-log.js';
+import {flushAllPendingLogs} from '../lib/event/pending-log.js';
 import {LockClaim, SYNC_LOCK_FILE, withSyncLock} from './sync-lock.js';
 
 type SyncSummary = {
@@ -61,7 +60,7 @@ type SyncArgs = {
 	ownEventFileName: string;
 };
 
-type SyncOwnFileCommitResult = {
+type SyncCommitResult = {
 	createdCommit: boolean;
 	commitSha?: string;
 };
@@ -216,42 +215,36 @@ const ensureSyncReady = async ({
 	});
 };
 
-const commitOwnEventFileToStateBranch = async ({
+const commitEventFilesToStateBranch = async ({
 	repoRoot,
 	stateBranchRoot,
-	ownEventFileName,
 }: {
 	repoRoot: string;
 	stateBranchRoot: string;
-	ownEventFileName: string;
-}): Promise<Result<SyncOwnFileCommitResult>> => {
-	logger.debug('[sync] committing own event file from state branch', {
-		ownEventFileName,
+}): Promise<Result<SyncCommitResult>> => {
+	// Every changed log, whoever its actor: only this computer can have changed it,
+	// and one left out would sit dirty through the rebase.
+	const changedResult = trace(
+		'changedEventFileNames',
+		await changedEventFileNames(stateBranchRoot),
+	);
+	if (isFail(changedResult)) return failed(changedResult.message);
+
+	logger.debug('[sync] staging event files', {
 		stateBranchRoot,
+		fileNames: changedResult.value,
 	});
 
-	logger.debug('[sync] staging own event file', {
-		stateBranchRoot,
-		ownEventFileName,
-	});
+	const stagedEventPaths: (string | null)[] = [];
 
-	// Every log this actor owns, including one under an older `<id>.<name>.jsonl` name.
-	const stagedOwnPaths: (string | null)[] = [];
-
-	for (const fileName of ownEventFileNames(
-		getEventsDirPath(stateBranchRoot),
-		ownEventFileName,
-	)) {
+	for (const eventFileName of changedResult.value) {
 		const stageResult = trace(
 			'stageStateBranchOwnEventFile',
-			await stageStateBranchOwnEventFile({
-				stateBranchRoot,
-				eventFileName: fileName,
-			}),
+			await stageStateBranchOwnEventFile({stateBranchRoot, eventFileName}),
 		);
 		if (isFail(stageResult)) return failed(stageResult.message);
 
-		stagedOwnPaths.push(stageResult.value);
+		stagedEventPaths.push(stageResult.value);
 	}
 
 	const stageMediaResult = trace(
@@ -269,7 +262,7 @@ const commitOwnEventFileToStateBranch = async ({
 	}
 
 	const pathspec = [
-		...stagedOwnPaths,
+		...stagedEventPaths,
 		stageMediaResult.value,
 		...stageConfigResult.value,
 	].filter((entry): entry is string => entry !== null);
@@ -291,8 +284,8 @@ const commitOwnEventFileToStateBranch = async ({
 	});
 
 	if (!changedAfterStageResult.value) {
-		logger.info('[sync] no own event file changes to commit');
-		return succeeded('No own event file changes to commit', {
+		logger.info('[sync] no event file changes to commit');
+		return succeeded('No event file changes to commit', {
 			createdCommit: false,
 		});
 	}
@@ -311,7 +304,7 @@ const commitOwnEventFileToStateBranch = async ({
 
 	logger.debug('[sync] created sync commit', commitResult.value);
 
-	return succeeded('Committed own event file', {
+	return succeeded('Committed event files', {
 		createdCommit: true,
 		commitSha: commitResult.value,
 	});
@@ -423,23 +416,19 @@ const runSync = async (
 		stateBranchRoot,
 	});
 
-	// Folds only this actor's pending file before the commit; others' stay pending.
+	// Every actor's on this computer: agents write here and never sync themselves.
 	// Not fatal: the lines stay on disk.
 	const flushResult = trace(
-		'flushPendingLogs',
-		flushPendingLogs(stateBranchRoot, ownEventFileName),
+		'flushAllPendingLogs',
+		flushAllPendingLogs(stateBranchRoot, ownEventFileName),
 	);
 	if (isFail(flushResult)) {
 		logger.error(`[sync] ${flushResult.message}`);
 	}
 
 	const localCommitResult = trace(
-		'commitOwnEventFileToStateBranch',
-		await commitOwnEventFileToStateBranch({
-			repoRoot,
-			stateBranchRoot,
-			ownEventFileName,
-		}),
+		'commitEventFilesToStateBranch',
+		await commitEventFilesToStateBranch({repoRoot, stateBranchRoot}),
 	);
 	if (isFail(localCommitResult)) return failSync(localCommitResult.message);
 

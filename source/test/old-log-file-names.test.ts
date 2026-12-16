@@ -127,6 +127,21 @@ describe('a log written since ZFZFW9D', () => {
 	});
 });
 
+// A full log goes on in `<id>.part-<n>.jsonl`, which a build that knows no parts
+// reads as the older grammar.
+describe('a later part of a log', () => {
+	it('is the same author, under no name', () => {
+		const root = seed({
+			[`${ID.toLowerCase()}.jsonl`]: [workspace(A)],
+			[`${ID.toLowerCase()}.part-1.jsonl`]: [retitle(B, A, 'Later')],
+		});
+
+		expect(actorIds(root)).toEqual([ID]);
+		expect(eventIds(root)).toEqual([A, B]);
+		expect(loadActorNames(root).has(ID)).toBe(false);
+	});
+});
+
 describe('the two grammars side by side', () => {
 	// What a machine holds across the upgrade, and what a board holds forever
 	// once one person has upgraded and another has not.
