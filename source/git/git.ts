@@ -6,6 +6,7 @@ import {
 	STATE_IDENTITY_PATH,
 	verifyProjectIdentity,
 } from '../lib/project-setup/project-identity.js';
+import {isPendingFileName} from '../lib/event/pending-log.js';
 import {logger} from '../logger.js';
 import {git} from './git-commands.js';
 import {ORIGIN, getStateBranch} from './git-constants.js';
@@ -620,6 +621,35 @@ const ensureStateBranchTracksRemote = async ({
 	}
 
 	return succeeded('Configured state branch upstream', true);
+};
+
+/** Event logs on disk that differ from the last commit, or are in none yet. */
+export const changedEventFileNames = async (
+	stateBranchRoot: string,
+): Promise<Result<string[]>> => {
+	const result = await execGit({
+		args: [
+			'status',
+			'--porcelain',
+			'-z',
+			'--no-renames',
+			'--untracked-files=all',
+			'--',
+			getRelativeEventFilePath(''),
+		],
+		cwd: stateBranchRoot,
+	});
+	if (isFail(result)) return failed(result.message);
+
+	// `XY <path>`, NUL-separated.
+	return succeeded(
+		'Listed changed event files',
+		result.value.stdout
+			.split('\0')
+			.map(entry => entry.slice(3))
+			.map(filePath => path.basename(filePath))
+			.filter(name => name.endsWith('.jsonl') && !isPendingFileName(name)),
+	);
 };
 
 export const stageStateBranchOwnEventFile = async ({

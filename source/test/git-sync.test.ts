@@ -3,6 +3,7 @@ import path from 'node:path';
 import {describe, expect, it, onTestFinished, vi} from 'vitest';
 import {execGit} from '../git/git-utils.js';
 import {syncEpiqWithRemote} from '../git/sync.js';
+import {appendPendingLine, MAX_LOG_BYTES} from '../lib/event/pending-log.js';
 import {isFail} from '../lib/model/result-types.js';
 import {getRelativeEventFilePath} from '../git/git-storage.js';
 import {
@@ -324,6 +325,95 @@ describe('unpushed commits', () => {
 
 		expect((await sync(repoRoot)).pushed).toBe(false);
 		expect(await git(['for-each-ref', 'refs/heads/epiq'], remoteRoot)).toBe('');
+	});
+});
+
+describe('every actor writing on this computer', () => {
+	const AGENTS = ['u2', 'u3'];
+	const PENDING = ['u1', ...AGENTS].map(id => `${id}~pending.jsonl`);
+	const id = (n: number) => `01H${String(n).padStart(23, '0')}`;
+
+	it('goes up in one sync, whole and once, even when written during it', async () => {
+		const {repoRoot, remoteRoot} = await setupRepo();
+		const {stateBranchRoot} = await sync(repoRoot);
+
+		const branch = (
+			await git(['branch', '--show-current'], stateBranchRoot)
+		).trim();
+
+		let count = 0;
+		const append = (fileName: string, padding = '') => {
+			const line = eventLine(id(++count)).replace('{}', `{"id":"${padding}"}`);
+			appendPendingLine(getEventsFile({root: stateBranchRoot, fileName}), line);
+		};
+
+		// What the remote holds: each log's blob and the ids in it.
+		const pushed = async () => {
+			const listed = await git(
+				['ls-tree', '-r', '-l', branch, '.epiq/events/'],
+				remoteRoot,
+			);
+			const logs = listed
+				.split('\n')
+				.filter(row => row.endsWith('.jsonl'))
+				.map(row => row.split(/\s+/));
+			const ids: string[] = [];
+			for (const [, , blob] of logs) {
+				const text = await git(['cat-file', 'blob', blob!], remoteRoot);
+				for (const row of text.split('\n').filter(Boolean)) {
+					ids.push(JSON.parse(row).id[0]);
+				}
+			}
+			return {
+				ids: ids.sort(),
+				sizes: logs.map(row => Number(row[3])),
+				blobs: new Map(logs.map(row => [path.basename(row[4]!), row[2]])),
+			};
+		};
+		const written = () => Array.from({length: count}, (_, n) => id(n + 1));
+
+		for (const name of PENDING) append(name);
+		for (let n = 0; n < 5; n++) {
+			append('u2~pending.jsonl', 'x'.repeat(MAX_LOG_BYTES / 2));
+		}
+
+		const before = count;
+		const writer = setInterval(() => PENDING.forEach(name => append(name)), 2);
+		await sync(repoRoot);
+		clearInterval(writer);
+
+		const first = await pushed();
+		expect(count).toBeGreaterThan(before);
+		expect(first.ids).toEqual(
+			expect.arrayContaining(written().slice(0, before)),
+		);
+		expect(Math.max(...first.sizes)).toBeLessThanOrEqual(MAX_LOG_BYTES);
+
+		// Twice: a fold takes a late line on the pass after it.
+		await sync(repoRoot);
+		await sync(repoRoot);
+
+		const last = await pushed();
+		expect(last.ids).toEqual(written());
+		expect(last.blobs.get('u2.part-1.jsonl')).toBe(
+			first.blobs.get('u2.part-1.jsonl'),
+		);
+		expect(await git(['status', '--porcelain'], stateBranchRoot)).toBe('');
+	});
+
+	// Folded by a sync that died before its commit: nothing is pending any more.
+	it('commits a log an earlier sync folded and left uncommitted', async () => {
+		const {repoRoot} = await setupRepo();
+		const {stateBranchRoot} = await sync(repoRoot);
+		writeFile(
+			getEventsFile({root: stateBranchRoot, fileName: 'u2.jsonl'}),
+			eventLine(id(1)),
+		);
+
+		expect((await sync(repoRoot)).createdCommit).toBe(true);
+		expect(
+			await git(['show', '--name-only', '--format=', 'HEAD'], stateBranchRoot),
+		).toContain('u2.jsonl');
 	});
 });
 

@@ -1,4 +1,3 @@
-import fs from 'node:fs';
 import path from 'node:path';
 import {decodeTime, monotonicFactory} from './ulid.js';
 import {logger} from '../../logger.js';
@@ -14,12 +13,7 @@ import {
 import {Loader} from './event-load.js';
 import {Actor, Event, EventMap, stripActor} from './event.model.js';
 import {noteOwnAppend} from './log-signature.js';
-import {
-	actorSegmentOf,
-	appendPendingLine,
-	getPendingLogPath,
-	isPendingFileName,
-} from './pending-log.js';
+import {appendPendingLine, getPendingLogPath} from './pending-log.js';
 
 // The largest timestamp ULID can encode. An id at this value has no encodable
 // successor.
@@ -60,34 +54,6 @@ const seedFromEdgeRef = (edgeRef: string): number => {
 // load, pinned by `old-log-file-names.test.ts`.
 export const getPersistFileName = ({userId}: Actor): string =>
 	`${sanitizeFilePart(userId)}.jsonl`;
-
-// Every tracked log this actor owns, current name last: an older
-// `<id>.<name>.jsonl` may still hold uncommitted lines.
-export const ownEventFileNames = (
-	eventsDir: string,
-	current: string,
-): string[] => {
-	let entries: string[];
-	try {
-		if (!fs.existsSync(eventsDir)) return [current];
-
-		entries = fs.readdirSync(eventsDir);
-	} catch {
-		return [current];
-	}
-
-	// The owner is the id segment, under either naming.
-	const wanted = actorSegmentOf(current);
-
-	const legacy = entries.filter(name => {
-		if (!name.endsWith('.jsonl') || name === current) return false;
-		if (isPendingFileName(name)) return false;
-
-		return actorSegmentOf(name) === wanted;
-	});
-
-	return [...legacy.sort(), current];
-};
 
 export const getEventLogPath = (
 	epiqRoot: string,

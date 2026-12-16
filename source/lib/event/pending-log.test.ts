@@ -9,6 +9,7 @@ import {
 	foldedBytesOf,
 	hasPendingLines,
 	isPendingFileName,
+	MAX_LOG_BYTES,
 	toPendingFileName,
 	trackedFileNameFor,
 } from './pending-log.js';
@@ -206,9 +207,7 @@ describe('flushing pending logs', () => {
 		expect(namesIn()).toEqual([TRACKED]);
 	});
 
-	// A sync commits only its own file. Folding another actor's pending lines
-	// would leave them dirty in a tracked file through the rebase, in no commit
-	// and no snapshot — so they stay where git cannot reach them.
+	// One actor per call: `flushAllPendingLogs` is for a caller that commits them all.
 	it("leaves another actor's pending log where it is", () => {
 		write('01hzz.ana.jsonl', ['ana-1']);
 		write('01hzz~pending.ana.jsonl', ['ana-2']);
@@ -390,5 +389,44 @@ describe('whether pending lines are held', () => {
 		fs.rmSync(eventsDir, {recursive: true, force: true});
 
 		expect(hasPendingLines(root)).toBe(false);
+	});
+});
+
+describe('a log too big for one file', () => {
+	const PART = (part: number) => `01hzz.part-${part}.jsonl`;
+	const line = (name: string, length: number) => name.padEnd(length - 1, '.');
+
+	it('goes on in numbered parts, and never touches a full one again', () => {
+		const quarter = MAX_LOG_BYTES / 4;
+		const lines = Array.from({length: 10}, (_, n) => line(`l${n}`, quarter));
+		write(PENDING, lines);
+		flushTwice();
+
+		expect(namesIn()).toEqual([TRACKED, PART(1), PART(2)]);
+		expect([TRACKED, PART(1), PART(2)].flatMap(linesOf)).toEqual(lines);
+		for (const name of namesIn()) {
+			expect(fs.statSync(path.join(eventsDir, name)).size).toBeLessThanOrEqual(
+				MAX_LOG_BYTES,
+			);
+		}
+
+		// Room for both in the first part, had anything been taken from it.
+		write(PENDING, ['next', line('last', 3 * quarter)]);
+		flushTwice();
+
+		expect(linesOf(TRACKED)).toEqual(lines.slice(0, 4));
+		expect(linesOf(PART(1))).toEqual(lines.slice(4, 8));
+		expect(linesOf(PART(2))).toEqual([...lines.slice(8), 'next']);
+		expect(linesOf(PART(3))).toEqual([line('last', 3 * quarter)]);
+	});
+
+	it('gives a line longer than a part a file to itself', () => {
+		const long = line('long', MAX_LOG_BYTES + 10);
+		write(PENDING, ['a', long, 'b']);
+		flushTwice();
+
+		expect(linesOf(TRACKED)).toEqual(['a']);
+		expect(linesOf(PART(1))).toEqual([long]);
+		expect(linesOf(PART(2))).toEqual(['b']);
 	});
 });

@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import {ulid} from './ulid.js';
-import {failed, Result, succeeded} from '../model/result-types.js';
+import {failed, isFail, Result, succeeded} from '../model/result-types.js';
 import {getEventsDirPath} from '../storage/paths.js';
 
 /**
@@ -66,6 +66,25 @@ export const foldedBytesOf = (fileName: string): number | null => {
 
 	return match && isPendingFileName(fileName) ? Number(match[1]) : null;
 };
+
+/**
+ * GitHub refuses a file over 100 MB, and every sync rewrites the part it appends to.
+ * A full `<id>.jsonl` goes on in `<id>.part-1.jsonl`, the highest part: an older
+ * build reads that as `<id>.<name>.jsonl`, so as the same actor.
+ */
+export const MAX_LOG_BYTES = 1024 * 1024;
+
+const PART_SEGMENT = /^\.part-(\d+)\.jsonl$/;
+
+/** Which part of its actor's log a file is, or null if it is not a later part. */
+export const partNumberOf = (fileName: string): number | null => {
+	const match = PART_SEGMENT.exec(splitName(fileName)[1]);
+
+	return match ? Number(match[1]) : null;
+};
+
+const partFileName = (actor: string, part: number): string =>
+	`${actor}.part-${part}.jsonl`;
 
 const rotatedFileName = (trackedFileName: string): string =>
 	toPendingFileName(trackedFileName).replace(
@@ -163,12 +182,58 @@ const endsCleanly = (filePath: string): boolean => {
 
 const NEWLINE = 0x0a;
 
+const sizeOf = (filePath: string): number =>
+	fs.statSync(filePath, {throwIfNoEntry: false})?.size ?? 0;
+
+/** How many of `bytes` are whole lines that fit in `room`; 0 if not even one does. */
+const fittingBytes = (bytes: Buffer, room: number): number =>
+	bytes.length <= room
+		? bytes.length
+		: room > 0
+		? bytes.lastIndexOf(NEWLINE, room - 1) + 1
+		: 0;
+
+/** Appends to the actor's highest part, going on in a new one when it is full. */
+const appendInParts = (dir: string, trackedName: string, lines: Buffer) => {
+	const actor = actorSegmentOf(trackedName);
+	let part = fs
+		.readdirSync(dir)
+		.filter(name => actorSegmentOf(name) === actor && !isPendingFileName(name))
+		.reduce((highest, name) => Math.max(highest, partNumberOf(name) ?? 0), 0);
+
+	for (let rest = lines; rest.length > 0; ) {
+		const filePath = path.join(
+			dir,
+			part === 0 ? trackedName : partFileName(actor, part),
+		);
+		const size = sizeOf(filePath);
+		// Newline-terminated on both sides: a joined pair of lines is two events
+		// lost, and union merge relies on every line standing alone.
+		const opening = endsCleanly(filePath) ? '' : '\n';
+		const fits = fittingBytes(rest, MAX_LOG_BYTES - size - opening.length);
+
+		if (fits === 0 && size > 0) {
+			part++;
+			continue;
+		}
+
+		// A line too long for any part gets one to itself.
+		const end = fits || rest.indexOf(NEWLINE) + 1;
+		fs.appendFileSync(
+			filePath,
+			Buffer.concat([Buffer.from(opening), rest.subarray(0, end)]),
+		);
+		rest = rest.subarray(end);
+	}
+};
+
 /**
  * Appends the whole lines in `bytes` and returns the bytes covered. A trailing
  * fragment waits for the next pass; `final` appends it as a line of its own.
  */
 const foldLines = (
-	trackedPath: string,
+	dir: string,
+	trackedName: string,
 	bytes: Buffer,
 	final = false,
 ): {bytes: number; lines: number} => {
@@ -178,15 +243,12 @@ const foldLines = (
 	const whole = bytes.subarray(0, end);
 	if (whole.toString('utf8').trim().length === 0) return {bytes: end, lines: 0};
 
-	// Newline-terminated on both sides: a joined pair of lines is two events
-	// lost, and union merge relies on every line standing alone.
-	fs.appendFileSync(
-		trackedPath,
-		Buffer.concat([
-			Buffer.from(endsCleanly(trackedPath) ? '' : '\n'),
-			whole,
-			Buffer.from(whole[whole.length - 1] === NEWLINE ? '' : '\n'),
-		]),
+	appendInParts(
+		dir,
+		trackedName,
+		whole[whole.length - 1] === NEWLINE
+			? whole
+			: Buffer.concat([whole, Buffer.from('\n')]),
 	);
 
 	let lines = 0;
@@ -197,8 +259,8 @@ const foldLines = (
 };
 
 /**
- * Folds only this actor's pending files (others' would sit in no commit), one step a
- * pass: live → rotated → folded → gone; deletion waits a pass for a late writer.
+ * Folds one actor's pending files, one step a pass: live → rotated → folded → gone;
+ * deletion waits a pass for a late writer.
  * Appends before renaming or deleting: a crash leaves a duplicate (deduped by id), never a loss.
  */
 export const flushPendingLogs = (
@@ -216,7 +278,6 @@ export const flushPendingLogs = (
 			.readdirSync(dir)
 			.filter(name => isPendingFileName(name) && actorSegmentOf(name) === own);
 
-		const trackedPath = path.join(dir, ownFileName);
 		let folded = 0;
 
 		for (const name of pending) {
@@ -228,7 +289,7 @@ export const flushPendingLogs = (
 				const filePath = path.join(dir, name);
 				const tail = fs.readFileSync(filePath).subarray(already);
 
-				folded += foldLines(trackedPath, tail, true).lines;
+				folded += foldLines(dir, ownFileName, tail, true).lines;
 				fs.rmSync(filePath, {force: true});
 				continue;
 			}
@@ -244,7 +305,7 @@ export const flushPendingLogs = (
 				fs.renameSync(path.join(dir, name), rotatedPath);
 			}
 
-			const result = foldLines(trackedPath, fs.readFileSync(rotatedPath));
+			const result = foldLines(dir, ownFileName, fs.readFileSync(rotatedPath));
 			folded += result.lines;
 
 			fs.renameSync(
@@ -261,4 +322,41 @@ export const flushPendingLogs = (
 			}`,
 		);
 	}
+};
+
+/**
+ * Folds every actor's pending files. Git ignores them, so each was written on this
+ * computer. Only for a caller that commits every changed log after it.
+ */
+export const flushAllPendingLogs = (
+	eventsRoot: string,
+	ownFileName: string,
+): Result<number> => {
+	const own = actorSegmentOf(ownFileName);
+	let names: string[];
+
+	try {
+		names = fs.readdirSync(getEventsDirPath(eventsRoot));
+	} catch (error) {
+		return failed(`Unable to list the event logs: ${String(error)}`);
+	}
+
+	const others = new Set(names.filter(isPendingFileName).map(actorSegmentOf));
+	others.delete(own);
+
+	let folded = 0;
+	const failures: string[] = [];
+
+	for (const fileName of [
+		ownFileName,
+		...[...others].map(actor => `${actor}.jsonl`),
+	]) {
+		const result = flushPendingLogs(eventsRoot, fileName);
+		if (isFail(result)) failures.push(result.message);
+		else folded += result.value;
+	}
+
+	return failures.length > 0
+		? failed(failures.join('\n'))
+		: succeeded('Folded every pending log', folded);
 };

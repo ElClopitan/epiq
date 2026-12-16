@@ -156,9 +156,9 @@ describe('a write while git holds the worktree', () => {
 	});
 });
 
-// Another actor's pending lines are committed by nobody here, so a sync must
-// leave them pending rather than fold them.
-describe("another actor's pending log during someone else's sync", () => {
+// `flushPendingLogs` folds one actor: a caller that commits one log, as init does,
+// must leave the others pending.
+describe("another actor's pending log when only one is folded", () => {
 	const OTHER = '01hzzother.bo.jsonl';
 
 	it('survives the whole sequence untouched', () => {
