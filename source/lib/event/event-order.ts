@@ -22,6 +22,13 @@ export const compareEvents = (
 };
 
 /**
+ * What makes two copies of one id the same event: everything but `userName`,
+ * which older file names supply and a pending copy may lack.
+ */
+export const variantKey = (entry: ReconstructedEvent): string =>
+	JSON.stringify({...entry, userName: undefined});
+
+/**
  * The causal order: a forest by `refId`, siblings by id, walked depth-first.
  * `genesis` names the only action allowed to be a root.
  */
@@ -164,6 +171,8 @@ export const sortEventsIndexed = (
 	ids: Map<string, number>;
 	waiting: Set<string>;
 	spine: ReconstructedEvent[] | null;
+	// Ids whose copies differ; the sort places one of them, by id then content.
+	conflicts: string[];
 } => {
 	const events = reconstructedEvents;
 	const count = events.length;
@@ -171,12 +180,19 @@ export const sortEventsIndexed = (
 	// Ids as numbers, one per distinct id: a duplicate shares its number.
 	const idNumbers = new Map<string, number>();
 	const idOf = new Int32Array(count);
+	const firstOf = new Int32Array(count);
+	const conflicting = new Set<string>();
 	for (let index = 0; index < count; index++) {
 		const eventId = events[index]!.id[0];
 		let number = idNumbers.get(eventId);
 		if (number === undefined) {
 			number = idNumbers.size;
 			idNumbers.set(eventId, number);
+			firstOf[number] = index;
+		} else if (
+			variantKey(events[index]!) !== variantKey(events[firstOf[number]!]!)
+		) {
+			conflicting.add(eventId);
 		}
 		idOf[index] = number;
 	}
@@ -292,6 +308,7 @@ export const sortEventsIndexed = (
 			remaining.length > 0 ? -1 : tail,
 			tailPhase,
 		),
+		conflicts: [...conflicting].sort(),
 	};
 };
 
