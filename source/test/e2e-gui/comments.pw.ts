@@ -143,3 +143,60 @@ test('the composer and tabs stay in view over a scrolled thread', async ({
 
 	expect(pageErrors).toEqual([]);
 });
+
+// More lines than the composer is tall, so it grows to its cap and past it.
+// Chromium's scroll anchoring hides a lost scroll position; not every browser
+// has it, so it is off here.
+const typeTallComment = async (page: Page) => {
+	await page.addStyleTag({
+		content: '[data-testid="tab-scroll"] {overflow-anchor: none}',
+	});
+	const composer = page.getByTestId('comment-composer');
+	await composer.click();
+	for (let line = 1; line <= 12; line++) {
+		await page.keyboard.type(`line ${line}`);
+		await page.keyboard.press('Enter');
+	}
+	await expect(composer).toHaveCSS('height', '200px');
+};
+
+// Measuring the box must not shorten the thread, which would lose its end.
+test('a thread at its end stays there while a tall comment is typed', async ({
+	page,
+	pageErrors,
+}) => {
+	const prefix = `Thread typed ${Date.now()}`;
+	await addTicket(page, prefix);
+	await page.getByRole('button', {name: /^Comments/}).click();
+	await postLongThread(page, prefix);
+
+	await typeTallComment(page);
+	await page.keyboard.type('and some more');
+
+	const newest = await page.locator('aside').getByText('end 4').boundingBox();
+	const strip = await page.getByTestId('composer-strip').boundingBox();
+	expect(newest!.y + newest!.height).toBeLessThanOrEqual(strip!.y);
+
+	expect(pageErrors).toEqual([]);
+});
+
+test('a thread scrolled up stays put while a tall comment is typed', async ({
+	page,
+	pageErrors,
+}) => {
+	const prefix = `Thread held ${Date.now()}`;
+	await addTicket(page, prefix);
+	await page.getByRole('button', {name: /^Comments/}).click();
+	await postLongThread(page, prefix);
+	await typeTallComment(page);
+
+	const scroller = page.getByTestId('tab-scroll');
+	const scrolledTo = await scroller.evaluate(el => {
+		el.scrollTop = el.scrollHeight - el.clientHeight - 100;
+		return el.scrollTop;
+	});
+	await page.keyboard.type('and some more');
+	expect(await scroller.evaluate(el => el.scrollTop)).toBe(scrolledTo);
+
+	expect(pageErrors).toEqual([]);
+});

@@ -15,11 +15,16 @@ export const useAutoGrow = (
 		// A hidden box measures nothing; it keeps the height it was shown at.
 		if (!active || !el || el.getClientRects().length === 0) return;
 
+		// The margin stands in for the height lost while measuring. Without it
+		// what scrolls around the box gets shorter, and loses its place.
+		const {marginBottom} = el.style;
+		el.style.marginBottom = `${el.offsetHeight}px`;
 		el.style.height = 'auto';
 		const content = el.scrollHeight;
 
 		const capped = maxHeight !== undefined && content > maxHeight;
 		el.style.height = `${capped ? maxHeight : content}px`;
 		el.style.overflowY = capped ? 'auto' : 'hidden';
+		el.style.marginBottom = marginBottom;
 	}, [ref, value, active, maxHeight]);
 };
