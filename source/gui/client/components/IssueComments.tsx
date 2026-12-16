@@ -131,11 +131,16 @@ export const IssueComments = ({
 		pinnedRef.current = !focusedCommentId;
 		const gapBelow = () =>
 			scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight;
+		let seenHeight = 0;
 		const toBottom = () => {
+			seenHeight = root.offsetHeight;
 			if (pinnedRef.current) scroller.scrollTop = scroller.scrollHeight;
 			setHiddenBelow(gapBelow() > 1);
 		};
 		const onScroll = () => {
+			// Scroll events come before the observer's. A height it has not seen
+			// yet means the thread or the box grew, not that the reader moved.
+			if (root.offsetHeight !== seenHeight) return;
 			const gap = gapBelow();
 			pinnedRef.current = gap < 24;
 			setHiddenBelow(gap > 1);

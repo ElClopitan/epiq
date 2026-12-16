@@ -181,6 +181,34 @@ test('a thread at its end stays there while a tall comment is typed', async ({
 	expect(pageErrors).toEqual([]);
 });
 
+// Sending empties the box and grows the thread at nearly the same moment; the
+// scroll event from the one must not read the other as the reader's scrolling.
+test('a thread at its end follows tall comments as they are sent', async ({
+	page,
+	pageErrors,
+}) => {
+	const prefix = `Thread sent ${Date.now()}`;
+	await addTicket(page, prefix);
+	await page.getByRole('button', {name: /^Comments/}).click();
+	await postLongThread(page, prefix);
+
+	const composer = page.getByTestId('comment-composer');
+	for (const n of [5, 6, 7]) {
+		await composer.fill(`${prefix} ${n}\n${'line\n'.repeat(15)}end ${n}`);
+		await expect(composer).toHaveCSS('height', '180px');
+		await composer.press('Control+Enter');
+
+		const newest = page.locator('aside').getByText(`end ${n}`);
+		await expect(newest).toBeVisible();
+		await expect(composer).toHaveValue('');
+		const end = await newest.boundingBox();
+		const strip = await page.getByTestId('composer-strip').boundingBox();
+		expect(end!.y + end!.height).toBeLessThanOrEqual(strip!.y);
+	}
+
+	expect(pageErrors).toEqual([]);
+});
+
 // The test build has no DOM types.
 type Scrolled = {
 	scrollTop: number;
