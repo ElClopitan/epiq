@@ -180,6 +180,13 @@ test('a thread at its end stays there while a tall comment is typed', async ({
 	expect(pageErrors).toEqual([]);
 });
 
+// The test build has no DOM types.
+type Scrolled = {
+	scrollTop: number;
+	scrollHeight: number;
+	clientHeight: number;
+};
+
 test('a thread scrolled up stays put while a tall comment is typed', async ({
 	page,
 	pageErrors,
@@ -191,12 +198,15 @@ test('a thread scrolled up stays put while a tall comment is typed', async ({
 	await typeTallComment(page);
 
 	const scroller = page.getByTestId('tab-scroll');
-	const scrolledTo = await scroller.evaluate(el => {
+	const scrolledTo = await scroller.evaluate(node => {
+		const el = node as unknown as Scrolled;
 		el.scrollTop = el.scrollHeight - el.clientHeight - 100;
 		return el.scrollTop;
 	});
 	await page.keyboard.type('and some more');
-	expect(await scroller.evaluate(el => el.scrollTop)).toBe(scrolledTo);
+	expect(
+		await scroller.evaluate(node => (node as unknown as Scrolled).scrollTop),
+	).toBe(scrolledTo);
 
 	expect(pageErrors).toEqual([]);
 });
