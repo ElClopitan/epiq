@@ -35,7 +35,10 @@ export const CommentComposer = ({issueId, onSend, onUploadImages}: Props) => {
 		});
 
 	const fieldRef = useRef<HTMLTextAreaElement | null>(null);
-	useAutoGrow(fieldRef, body, {maxHeight: COMPOSER_MAX_HEIGHT});
+	useAutoGrow(fieldRef, body, {
+		// A low window needs a lower cap, or the composer covers the thread.
+		maxHeight: Math.min(COMPOSER_MAX_HEIGHT, window.innerHeight / 4),
+	});
 	const images = useImageInsert({
 		issueId,
 		setValue: setBody,

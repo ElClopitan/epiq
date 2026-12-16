@@ -157,7 +157,8 @@ const typeTallComment = async (page: Page) => {
 		await page.keyboard.type(`line ${line}`);
 		await page.keyboard.press('Enter');
 	}
-	await expect(composer).toHaveCSS('height', '200px');
+	// A quarter of the default 720 px window.
+	await expect(composer).toHaveCSS('height', '180px');
 };
 
 // Measuring the box must not shorten the thread, which would lose its end.
@@ -207,6 +208,37 @@ test('a thread scrolled up stays put while a tall comment is typed', async ({
 	expect(
 		await scroller.evaluate(node => (node as unknown as Scrolled).scrollTop),
 	).toBe(scrolledTo);
+
+	expect(pageErrors).toEqual([]);
+});
+
+// The box is capped by the window too, or it would cover the whole thread.
+test('a tall comment leaves the newest one in view in a low window', async ({
+	page,
+	pageErrors,
+}) => {
+	await page.setViewportSize({width: 1280, height: 600});
+	const prefix = `Thread low ${Date.now()}`;
+	await addTicket(page, prefix);
+	await page.getByRole('button', {name: /^Comments/}).click();
+	await postLongThread(page, prefix);
+	// One line, so its whole box can be in view.
+	await postComment(page, `${prefix} newest`);
+
+	await page.getByTestId('comment-composer').click();
+	for (let line = 1; line <= 12; line++) {
+		await page.keyboard.type(`line ${line}`);
+		await page.keyboard.press('Enter');
+	}
+
+	const newest = await page
+		.locator('aside')
+		.getByText(`${prefix} newest`)
+		.boundingBox();
+	const strip = await page.getByTestId('composer-strip').boundingBox();
+	const scroller = await page.getByTestId('tab-scroll').boundingBox();
+	expect(newest!.y + newest!.height).toBeLessThanOrEqual(strip!.y);
+	expect(newest!.y).toBeGreaterThanOrEqual(scroller!.y);
 
 	expect(pageErrors).toEqual([]);
 });
