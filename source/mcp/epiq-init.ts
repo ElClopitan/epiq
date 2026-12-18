@@ -1,5 +1,5 @@
 import {ulid} from '../lib/event/ulid.js';
-import {ACTOR_NAME_ENV} from '../lib/config/actor-env.js';
+import {ACTOR_NAME_ENV, actorEnv} from '../lib/config/actor-env.js';
 import {recordRecentProject} from '../lib/config/recent-projects.js';
 import {readGitName} from '../lib/config/git-identity.js';
 import {readEpiqConfig, setConfig} from '../lib/config/user-config.js';
@@ -63,7 +63,7 @@ export const initProjectTool = async (
 	const config = configResult.value;
 
 	const givenName = input.userName?.trim();
-	const envActor = (process.env[ACTOR_NAME_ENV] ?? '').trim();
+	const envActor = (actorEnv()[ACTOR_NAME_ENV] ?? '').trim();
 
 	// The name must be the user's, not the agent's, or the agent becomes the
 	// configured user.

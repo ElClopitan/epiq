@@ -1,3 +1,4 @@
+import {AsyncLocalStorage} from 'node:async_hooks';
 import crypto from 'node:crypto';
 import {failed, Result, succeeded} from '../model/result-types.js';
 import {User} from '../state/settings.state.js';
@@ -37,13 +38,34 @@ export const deriveActorId = (name: string): string => {
 	return id;
 };
 
+// One process serving several identities (the MCP over HTTP) names the actor
+// per call rather than per process.
+const scopedActorName = new AsyncLocalStorage<string>();
+
+/** Runs `fn`, and everything it awaits, as `name`, whatever the process environment says. */
+export const runAsActor = <T>(name: string, fn: () => T): T =>
+	scopedActorName.run(name, fn);
+
+/**
+ * The environment the actor is read from: the process's own, or inside
+ * `runAsActor` one naming that actor. A pinned id belongs to the process's
+ * name, so it never follows a scoped one.
+ */
+export const actorEnv = (): NodeJS.ProcessEnv => {
+	const name = scopedActorName.getStore();
+	if (name === undefined) return process.env;
+
+	const {[ACTOR_ID_ENV]: _, ...env} = process.env;
+	return {...env, [ACTOR_NAME_ENV]: name};
+};
+
 /**
  * Lets a process act as someone other than the configured user, so agents
  * sharing a machine write as themselves. Null when the environment asks for nothing.
  */
 export const resolveEnvActor = (
 	configured: Partial<User>,
-	env: NodeJS.ProcessEnv = process.env,
+	env: NodeJS.ProcessEnv = actorEnv(),
 ): Result<User | null> => {
 	const name = (env[ACTOR_NAME_ENV] ?? '').trim();
 	const pinnedId = (env[ACTOR_ID_ENV] ?? '').trim();
@@ -103,7 +125,7 @@ export const resolveEnvActor = (
 export const applyActorNameArgument = (
 	name: string,
 	source: string,
-	env: NodeJS.ProcessEnv = process.env,
+	env: NodeJS.ProcessEnv = actorEnv(),
 ): Result<string> => {
 	const trimmed = name.trim();
 

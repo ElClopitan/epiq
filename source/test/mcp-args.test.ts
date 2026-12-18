@@ -47,4 +47,25 @@ describe('parseMcpArgs', () => {
 	it('refuses more than one argument', () => {
 		expect(parseMcpArgs(['a', 'b']).kind).toBe('error');
 	});
+
+	it('reads --http with its options, and takes no name with it', () => {
+		expect(parseMcpArgs(['--http'])).toEqual({
+			kind: 'http',
+			port: 8091,
+			host: '127.0.0.1',
+		});
+		expect(
+			parseMcpArgs(['--http', '--port', '0', '--host', '0.0.0.0']),
+		).toEqual({kind: 'http', port: 0, host: '0.0.0.0'});
+		expect(parseMcpArgs(['--tokens', '/t.json', '--http'])).toMatchObject({
+			tokensPath: '/t.json',
+		});
+
+		// Over HTTP the token names the client.
+		expect(parseMcpArgs(['--http', 'claude/peter']).kind).toBe('error');
+		expect(parseMcpArgs(['--http', '--port']).kind).toBe('error');
+		expect(parseMcpArgs(['--http', '--port', '70000']).kind).toBe('error');
+		// Without --http its options are unknown, as before.
+		expect(parseMcpArgs(['--port']).kind).toBe('error');
+	});
 });

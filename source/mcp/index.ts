@@ -52,5 +52,19 @@ const {setVirtualNodesEnabled} = await import(
 );
 setVirtualNodesEnabled(false);
 
-const {startMcpServer} = await import('./server.js');
-await startMcpServer();
+if (parsed.kind === 'http') {
+	const {startMcpHttpServer} = await import('./http-server.js');
+	const started = await startMcpHttpServer(parsed);
+
+	if (isFail(started)) {
+		console.error(started.message);
+		process.exit(1);
+	}
+
+	console.error(
+		`epiq-mcp: serving http://${parsed.host}:${started.value.port}/mcp`,
+	);
+} else {
+	const {startMcpServer} = await import('./server.js');
+	await startMcpServer();
+}

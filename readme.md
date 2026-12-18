@@ -188,6 +188,44 @@ which epiq-mcp   # use this absolute path in your MCP config
 
 `npx` remains the simpler option for normal, network-connected setups.
 
+### Over HTTP
+
+By default `epiq-mcp` talks over stdio, one process per client. `epiq-mcp --http` serves MCP over streamable HTTP instead, one process for many clients, so an agent on another machine needs no ssh connection to the one that holds the board and reconnects by itself after a sleep or a network drop.
+
+```bash
+cd /path/to/your/repo
+epiq-mcp --http --host 0.0.0.0 --port 8091
+```
+
+- **Who a client is comes from its token.** `~/.epiq-global/mcp-tokens.json` (or `--tokens FILE`) maps each bearer token to the board identity its holder writes under. It must be readable by you alone (`chmod 600`), every token at least 32 characters (`openssl rand -hex 32`), and it is read again when it changes:
+
+  ```json
+  {
+  	"tokens": {
+  		"<token>": "claude/peter",
+  		"<another token>": "claude/anna"
+  	}
+  }
+  ```
+
+- **A request without a known token gets `401`.** The traffic is plain HTTP: serve it on a network you trust, or behind a TLS proxy. Without `--host` it listens on `127.0.0.1` only.
+- **There are no sessions.** Every call stands alone, so restarting the server loses nothing a client must recover.
+- A client names the server's `/mcp` path and sends its token:
+
+  ```json
+  {
+  	"mcpServers": {
+  		"epiq": {
+  			"type": "http",
+  			"url": "http://board-host:8091/mcp",
+  			"headers": {"Authorization": "Bearer <token>"}
+  		}
+  	}
+  }
+  ```
+
+`repoRoot`, and the file path of `epiq_issue_attachment_add`, are paths on the server's machine.
+
 ---
 
 ## How Epiq is synchronized
